@@ -14,10 +14,12 @@ from providers import PROVIDERS
 def parse_ts(ts): return datetime.datetime.fromisoformat(ts.replace('Z', '+00:00'))
 
 def load_prices(path):
-    p = json.load(open(path))
+    with open(path, encoding='utf-8') as source:
+        p = json.load(source)
     ov = os.path.join(os.path.dirname(os.path.abspath(path)), 'prices.overrides.json')
     if os.path.exists(ov):
-        o = json.load(open(ov))
+        with open(ov, encoding='utf-8') as source:
+            o = json.load(source)
         used = []
         for m, cols in o.get('models', {}).items():
             for cls, vals in cols.items():
@@ -33,6 +35,30 @@ def load_prices(path):
 def load_subscription_prices(path):
     with open(path, encoding='utf-8') as source:
         return json.load(source)
+
+def current_by_account(homes, recs, series, cycles):
+    """Latest local weekly sample and token record, independent of report dates."""
+    current = {}
+    for account in homes:
+        samples = sorted(series.get(account, []), key=lambda item: item[0])
+        records = [row[0] for row in recs if row[1] == account]
+        latest = samples[-1] if samples else None
+        current[account] = {
+            'weekly_used_percent': latest[1] if latest else None,
+            'weekly_resets_at_utc': (datetime.datetime.fromtimestamp(latest[2], datetime.timezone.utc).strftime('%Y-%m-%dT%H:%MZ') if latest else None),
+            'last_record_utc': max(records) if records else None,
+            'latest_quota_sample_utc': latest[0] if latest else None,
+            'cycles_in_period': sum(c['account'] == account for c in cycles),
+        }
+    return current
+
+def capacity_from_account_dates(windows, account_from, tz_offset_hours):
+    """Keep windows whose first observation is on/after the account's local start date."""
+    offset = datetime.timedelta(hours=tz_offset_hours)
+    return {account: [window for window in account_windows
+                      if account not in account_from or
+                      (parse_ts(window['first_sample_time']) + offset).date().isoformat() >= account_from[account]]
+            for account, account_windows in windows.items()}
 
 def collect(args):
     prov = PROVIDERS[args.provider]
@@ -190,7 +216,11 @@ def collect(args):
     summary = {}
     for model, cs in fam.items():
         summary[model] = window_stats(cs)
-    out = {'meta': {'provider': args.provider, 'generated': (datetime.datetime.utcnow() + tz).strftime('%Y-%m-%d %H:%M'), 'tz_offset_hours': args.tz,
+    from runs import capacity
+    current = current_by_account(homes, recs, series, cycles)
+    plan_capacity = capacity_from_account_dates(capacity(homes, prices), acc_from, args.tz) if args.provider == 'codex' else {}
+    out = {'meta': {'provider': args.provider, 'generated': (datetime.datetime.utcnow() + tz).strftime('%Y-%m-%d %H:%M'),
+                    'generated_utc': datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%MZ'), 'tz_offset_hours': args.tz,
                     'accounts': sorted(homes), 'homes': ({k: '<redacted>' for k in homes} if args.redact_homes else homes), 'plans': plans, 'since': since, 'until': until, 'cycle_since': cycle_since, 'account_from': acc_from,
                     'long_context_threshold': TH, 'prices': prices['models'], 'prices_source': prices.get('_source'), 'prices_fetched_at': prices.get('_fetched_at'),
                     'prices_overrides': prices.get('_overrides'), 'prices_overrides_used': prices.get('_overrides_used'), 'complete_pct': args.complete_pct,
@@ -214,9 +244,11 @@ def collect(args):
                               'billable_* = tokens weighted by long price / short price per token type for [1m] buckets (weight 1 for short buckets); use these for token charts that should follow the pricing rule',
                               'plan = ChatGPT plan_type reported by the CLI for that account/cycle (pro, prolite, plus); quota sizes differ per plan']},
            'summary': {'per_model_full_window': summary, 'per_era_full_window': eras, 'method': 'complete cycles (peak >= complete_pct, consumed >= 50 pts) whose top base model holds >= 75 % of input tokens; each window scaled to 100 %'},
-           'daily': {d: daily[d] for d in sorted(daily)}, 'hourly': {h: hourly[h] for h in sorted(hourly)}, 'cycles': cycles}
+           'daily': {d: daily[d] for d in sorted(daily)}, 'hourly': {h: hourly[h] for h in sorted(hourly)}, 'cycles': cycles,
+           'current': current, 'capacity': plan_capacity}
     os.makedirs(args.out, exist_ok=True)
-    json.dump(out, open(os.path.join(args.out, 'usage.json'), 'w'), indent=1, ensure_ascii=False)
+    with open(os.path.join(args.out, 'usage.json'), 'w', encoding='utf-8') as target:
+        json.dump(out, target, indent=1, ensure_ascii=False)
     return out
 
 def main():
