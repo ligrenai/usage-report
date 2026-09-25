@@ -518,7 +518,7 @@ JAVASCRIPT = r"""
       const stat = el('div', {class: 'weekly-stat', 'data-family': base || 'tie'});
       const amount = el('span', {class: 'weekly-amount'}, cardMoney(median(values)));
       stat.append(el('p', {class: 'micro'}, base ? base + ' dominant' : 'Tied or unidentified dominant family'), amount,
-        el('p', {class: 'micro'}, 'Median · ' + values.length + ' complete cycles'));
+        el('p', {class: 'micro'}, 'Exact median ' + money(median(values)) + ' · ' + values.length + ' complete cycles'));
       return stat;
     });
     replace('weekly-values', ...(weekly.length ? weekly : [el('p', {class: 'sub'}, 'No complete cycles available.')]));
@@ -527,7 +527,8 @@ JAVASCRIPT = r"""
     const cards2 = [
       ['Subscription credits consumed', number(credits) + ' credits', 'Estimated with observed Standard/Fast tier; standard baseline ' + number(standardCredits)],
       ['Fast / priority credits', number(fastCredits) + ' credits', 'Fast portion of consumed credits · ' + (credits ? number(fastCredits / credits * 100) : '0') + '%'],
-      ['Current API equivalent from credits', cardMoney(creditUsd) + ' USD', creditApiNote(data)]
+      ['Current API equivalent from credits', cardMoney(creditUsd) + ' USD',
+        'Exact ' + money(creditUsd) + ' USD · ' + creditApiNote(data)]
     ].map(([label, amount, note]) => {
       const card = el('article', {class: 'metric billing-metric'});
       card.append(el('h3', {}, label), el('div', {class: 'amount'}, amount), el('p', {class: 'micro'}, note));
@@ -548,10 +549,11 @@ JAVASCRIPT = r"""
       const reset = Date.parse(value.weekly_resets_at_utc || ''), last = Date.parse(value.last_record_utc || '');
       const resetSince = Number.isFinite(snapshot) && Number.isFinite(reset) && reset < snapshot;
       const ageDays = Number.isFinite(snapshot) && Number.isFinite(last) ? (snapshot - last) / 86400000 : 0;
+      const noSample = value.weekly_used_percent == null;
       const heading = el('h3'); heading.append(el('span', {}, account),
-        el('strong', resetSince ? {class: 'reset-status'} : {}, resetSince ? 'Reset since last record' : pct(value.weekly_used_percent)));
+        el('strong', resetSince ? {class: 'reset-status'} : {}, resetSince ? 'Reset since last record' : noSample ? 'No quota sample' : pct(value.weekly_used_percent)));
       if (ageDays > 1) card.append(el('span', {class: 'badge stale-badge'}, 'Stale · last seen ' + Math.floor(ageDays) + ' d ago'));
-      const bar = el('progress', {class: resetSince ? 'reset' : '', max: 100,
+      const bar = noSample ? null : el('progress', {class: resetSince ? 'reset' : '', max: 100,
         value: resetSince ? 0 : Math.min(100, Math.max(0, Number(value.weekly_used_percent) || 0)),
         'aria-label': account + (resetSince ? ' weekly quota reset since last record; current usage unknown' : ' latest observed weekly quota used')});
       const details = el('dl');
@@ -559,7 +561,7 @@ JAVASCRIPT = r"""
         ['Last record', localTime(value.last_record_utc)], ['Cycles in period', number(value.cycles_in_period ?? 0)]]) {
         const row = el('div'); row.append(el('dt', {}, label), el('dd', {}, valueText)); details.append(row);
       }
-      card.prepend(heading); card.append(bar, details); return card;
+      card.prepend(heading); card.append(noSample ? el('p', {role: 'status', 'aria-label': account + ': No quota sample'}, 'No quota sample') : bar, details); return card;
     });
     replace('account-cards', ...cards);
   }
@@ -843,7 +845,7 @@ JAVASCRIPT = r"""
       ['Average output tokens', tokens(value.avg_output_per_window)],
       ['Average subscription credits', number(value.avg_credits_per_window)],
       ['Average Fast credits', number(value.avg_credits_fast_per_window || 0)],
-      ['Credits → API USD', cardMoney(value.avg_api_usd_from_credits_per_window || 0)],
+      ['Credits → API USD', money(value.avg_api_usd_from_credits_per_window || 0)],
       ['Hours to consume a window', number(value.avg_hours_per_window) + ' h'],
       ['USD per 1 % quota', money(value.usd_per_pct)],
       ['Input tokens per 1 % quota', tokens(value.input_per_pct)],
@@ -870,7 +872,7 @@ JAVASCRIPT = r"""
   function renderCapacity() {
     const capacity = data.capacity;
     $('capacity-note').textContent = capacity ?
-      'Median tokens per 1% of quota. A window counts only if it is complete (observed 0→100%) and one model · effort used at least 75% of its input tokens. Partial and mixed windows are left out. Billable tokens weight long context by price ratio.' :
+      'Median tokens per 1% of quota. A window counts only if it begins on or after the account start date, is complete (observed 0→100%), and one model · effort used at least 75% of its input tokens. Partial and mixed windows are left out. Billable tokens weight long context by price ratio.' :
       'Capacity data is unavailable in this older report.';
     $('capacity-tabs').hidden = !capacity;
     $('capacity-panel').hidden = !capacity;
@@ -896,7 +898,7 @@ JAVASCRIPT = r"""
     $('capacity-panel').setAttribute('aria-labelledby', 'capacity-' + capacityKind);
     const table = el('table', {class: 'capacity-table'}), head = el('thead'), heading = el('tr');
     table.append(el('caption', {}, (capacityKind === 'weekly' ? 'Weekly' : 'Five-hour') + ' capacity · K/M/B tokens (raw counts on hover)'));
-    ['Model · effort', 'Qualifying windows', 'Median input / 1%', 'Median output / 1%',
+    ['Model · effort', 'Qualifying windows', 'Observed window starts', 'Median input / 1%', 'Median output / 1%',
       'Median billable input / 1%', 'Median billable output / 1%'].forEach(label => heading.append(th(label, {scope: 'col'})));
     head.append(heading); table.append(head);
     let mixed = 0;
@@ -912,21 +914,23 @@ JAVASCRIPT = r"""
         for (const item of qualifying) {
           const key = JSON.stringify([item.model, item.effort]);
           if (!groups.has(key)) groups.set(key, []);
-          groups.get(key).push(item.per_1_percent);
+          groups.get(key).push({values: item.per_1_percent, start: window.first_sample_time});
         }
       }
       const body = el('tbody'), accountRow = el('tr', {class: 'capacity-account'});
-      accountRow.append(th(account, {colspan: 6, scope: 'rowgroup'})); body.append(accountRow);
+      accountRow.append(th(account, {colspan: 7, scope: 'rowgroup'})); body.append(accountRow);
       for (const [key, values] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
         const [model, effort] = JSON.parse(key), row = el('tr');
-        const middle = field => median(values.map(field));
+        const middle = field => median(values.map(entry => field(entry.values)));
+        const dates = values.map(entry => entry.start).sort();
         row.append(th(model + ' · ' + effort, {scope: 'row'}), td(wholeNumber(values.length)),
+          td(localDay(dates[0]) + ' → ' + localDay(dates.at(-1))),
           tokenNode(middle(v => v.input), '', 'td'), tokenNode(middle(v => v.output), '', 'td'),
           tokenNode(middle(v => Number(v.billable_uncached) + Number(v.billable_cached)), '', 'td'),
           tokenNode(middle(v => v.billable_output), '', 'td'));
         body.append(row);
       }
-      if (!groups.size) { const row = el('tr'); row.append(el('td', {colspan: 6}, 'No qualifying windows.')); body.append(row); }
+      if (!groups.size) { const row = el('tr'); row.append(el('td', {colspan: 7}, 'No qualifying windows.')); body.append(row); }
       table.append(body);
     }
     replace('capacity-panel', wrapTable(table, 'Plan capacity'));
@@ -1066,7 +1070,15 @@ JAVASCRIPT = r"""
       }
       row.append(td(localTime(cycle.resets_at_utc))); body.append(row);
     }
-    table.append(head, body); replace('cycle-table', wrapTable(table, 'Quota cycle details'));
+    const foot = el('tfoot'), totalRow = el('tr');
+    totalRow.append(th('All cycles · model totals', {scope: 'row', colspan: (single ? 13 : 14)}));
+    for (const key of keys) {
+      const values = cycles.map(cycle => cycle.by_model[key]).filter(Boolean);
+      totalRow.append(tokenNode(sum(values, 'input'), '', 'td'), tokenNode(sum(values, 'output'), '', 'td'),
+        td(money(sum(values, 'usd'))));
+    }
+    totalRow.append(td('')); foot.append(totalRow);
+    table.append(head, body, foot); replace('cycle-table', wrapTable(table, 'Quota cycle details'));
   }
 
   function priceFor(key) {
@@ -1143,8 +1155,11 @@ JAVASCRIPT = r"""
     const offset = -new Date().getTimezoneOffset() / 60;
     $('period').textContent = (days[0] || '—') + ' — ' + (days.at(-1) || '—') + ' · ' + data.meta.accounts.join(', ') +
       ' · Times shown in ' + zone + ' (UTC' + (offset >= 0 ? '+' : '') + offset + ')';
-    $('generated').textContent = 'Snapshot collected ' + (data.meta.generated_utc ? localTime(data.meta.generated_utc) :
-      data.meta.generated + ' (UTC' + (data.meta.tz_offset_hours >= 0 ? '+' : '') + data.meta.tz_offset_hours + ')');
+    const legacyOffset = Number(data.meta.tz_offset_hours) || 0;
+    const legacyZone = (legacyOffset >= 0 ? '+' : '-') + String(Math.abs(legacyOffset)).padStart(2, '0') + ':00';
+    const generatedAt = data.meta.generated_utc ||
+      (data.meta.generated ? data.meta.generated.replace(' ', 'T') + legacyZone : null);
+    $('generated').textContent = 'Snapshot collected ' + localTime(generatedAt);
     renderFullWindows(); renderSummary(); renderTabs(); renderDaily(); renderDailyTable(); renderCycles(); renderCapacity(); renderPrices(); renderCaveats();
   }
 

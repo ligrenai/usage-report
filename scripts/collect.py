@@ -52,6 +52,14 @@ def current_by_account(homes, recs, series, cycles):
         }
     return current
 
+def capacity_from_account_dates(windows, account_from, tz_offset_hours):
+    """Keep windows whose first observation is on/after the account's local start date."""
+    offset = datetime.timedelta(hours=tz_offset_hours)
+    return {account: [window for window in account_windows
+                      if account not in account_from or
+                      (parse_ts(window['first_sample_time']) + offset).date().isoformat() >= account_from[account]]
+            for account, account_windows in windows.items()}
+
 def collect(args):
     prov = PROVIDERS[args.provider]
     prices = load_prices(args.prices)
@@ -210,7 +218,7 @@ def collect(args):
         summary[model] = window_stats(cs)
     from runs import capacity
     current = current_by_account(homes, recs, series, cycles)
-    plan_capacity = capacity(homes, prices) if args.provider == 'codex' else {}
+    plan_capacity = capacity_from_account_dates(capacity(homes, prices), acc_from, args.tz) if args.provider == 'codex' else {}
     out = {'meta': {'provider': args.provider, 'generated': (datetime.datetime.utcnow() + tz).strftime('%Y-%m-%d %H:%M'),
                     'generated_utc': datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%MZ'), 'tz_offset_hours': args.tz,
                     'accounts': sorted(homes), 'homes': ({k: '<redacted>' for k in homes} if args.redact_homes else homes), 'plans': plans, 'since': since, 'until': until, 'cycle_since': cycle_since, 'account_from': acc_from,

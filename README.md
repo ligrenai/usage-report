@@ -25,7 +25,7 @@ python3 scripts/render.py
 
 These write `prices.json`, `out/usage.json`, and `out/report.html`. Open the HTML
 in a browser with JavaScript enabled; no web server is needed. For a preview,
-open the included [example report](examples/report.html).
+open the included [example report](examples/report.html), which uses synthetic data.
 
 The report opens with the collection period and freshness, four summary figures,
 and the latest locally observed weekly quota state for each account. Daily usage
@@ -97,11 +97,14 @@ attributes token records in each observed interval by model and effort. It
 reports input, cached, output, uncached, and `billable_*` tokens per observed
 quota percentage point. A window is `partial` unless local samples cover
 0→100%. This is a local benchmark; usage on other machines is invisible.
-`collect.py` also stores the raw `capacity` windows in `out/usage.json`; the
-report's plan capacity table shows median tokens per 1% by account, window kind,
+`collect.py` also stores `capacity` windows in `out/usage.json`, excluding any
+window whose first sample falls before that account's `--account-from` date in
+the collector's `--tz` zone. The report's plan capacity table shows median tokens
+per 1% by account, window kind,
 model, and effort. A window qualifies only when it is complete (observed 0→100%)
 and one model-effort group accounts for at least 75% of its input tokens. Partial
-and mixed windows are excluded; the table shows the qualifying window count and
+and mixed windows are excluded; the table shows the qualifying window count, the
+first and last qualifying window start dates in the viewer's browser zone, and
 the number of complete mixed windows excluded for each kind.
 `current` stores each account's latest locally observed weekly used percentage,
 reset time, last token record time, and number of report cycles. These values
@@ -231,15 +234,17 @@ fetching. Without `--data-url`, the report makes no network requests.
 
 ## Output schema
 
-`out/usage.json` has five top-level sections. Selected field names:
+`out/usage.json` has seven top-level sections. Selected field names:
 
 | Section | Fields / nesting |
 | --- | --- |
-| `meta` | `provider`, `generated`, `accounts`, `homes`, `plans`, `since`, `until`, `cycle_since`, `account_from`, `tz_offset_hours`, `long_context_threshold`, `prices`, `prices_source`, `prices_fetched_at`, `subscription_prices`, `subscription_prices_source`, `credits_per_api_usd`, `service_tier_counts`, `service_tier_source_counts`, `complete_pct`, `notes` |
+| `meta` | `provider`, `generated`, `generated_utc` (UTC snapshot timestamp), `accounts`, `homes`, `plans`, `since`, `until`, `cycle_since`, `account_from`, `tz_offset_hours`, `long_context_threshold`, `prices`, `prices_source`, `prices_fetched_at`, `subscription_prices`, `subscription_prices_source`, `credits_per_api_usd`, `service_tier_counts`, `service_tier_source_counts`, `complete_pct`, `notes` |
 | `daily` | date → account → model key; account-level `_usage_pct` |
 | `hourly` | UTC hour → account → model key; account-level `_usage_pct` |
 | `cycles` | `account`, `plan`, `start`, `end`, `start_utc`, `end_utc`, `peak_at`, `peak_at_utc`, `resets_at_utc`, `hours`, `start_pct`, `peak_pct`, `end_pct`, `consumed_pct`, `complete`, `input`, `output`, `usd`, `usd_per_pct`, `usd_standard`, `usd_standard_per_pct`, `credits`, `credits_per_pct`, `credits_standard`, `credits_fast`, `api_usd_from_credits`, `api_usd_from_credits_per_pct`, `by_model` |
 | `summary` | `per_model_full_window`, `per_era_full_window`, `method` |
+| `current` | account → `weekly_used_percent`, `weekly_resets_at_utc`, `last_record_utc`, `latest_quota_sample_utc`, `cycles_in_period` |
+| `capacity` | account → observed five-hour/weekly windows with `kind`, `first_sample_time`, `last_sample_time`, `partial`, `consumed_percent`, `by_model_effort` and per-1% tokens. Windows starting before that account's `meta.account_from` date in the collector's `tz_offset_hours` zone are excluded. |
 
 Model buckets in `daily`, `hourly`, and `cycles[].by_model` share:
 `model`, `context`, `input`, `cached`, `output`, `requests`, `usd`, `usd_standard`,

@@ -1,0 +1,364 @@
+{
+  "meta": {
+    "provider": "codex",
+    "generated": "2026-09-25 08:00",
+    "generated_utc": "2026-09-25T00:00Z",
+    "tz_offset_hours": 8,
+    "accounts": [
+      "work",
+      "personal"
+    ],
+    "homes": {
+      "work": "<redacted>",
+      "personal": "<redacted>"
+    },
+    "plans": {
+      "work": "?",
+      "personal": "?"
+    },
+    "since": "2026-09-08",
+    "until": "2026-09-24",
+    "cycle_since": "2026-09-08",
+    "account_from": {
+      "work": "2026-09-08"
+    },
+    "long_context_threshold": 272000,
+    "prices": {
+      "gpt-6-sol": {
+        "short": {
+          "input": 4,
+          "cached": 0.4,
+          "output": 20
+        }
+      },
+      "gpt-6-astra": {
+        "short": {
+          "input": 8,
+          "cached": 0.8,
+          "output": 40
+        }
+      }
+    },
+    "subscription_prices": {
+      "gpt-6-sol": {
+        "standard": {
+          "input": 100,
+          "cached": 10.0,
+          "output": 500
+        },
+        "fast_multiplier": 2.5
+      },
+      "gpt-6-astra": {
+        "standard": {
+          "input": 200,
+          "cached": 20.0,
+          "output": 1000
+        },
+        "fast_multiplier": 2.5
+      }
+    },
+    "api_reference_prices": {
+      "gpt-6-sol": {
+        "input": 4,
+        "cached": 0.4,
+        "output": 20
+      },
+      "gpt-6-astra": {
+        "input": 8,
+        "cached": 0.8,
+        "output": 40
+      }
+    },
+    "credits_per_api_usd": 25,
+    "api_equivalent_basis": "current_api_standard_price",
+    "complete_pct": 95,
+    "service_tier_counts": {
+      "standard": 10,
+      "fast": 2
+    },
+    "notes": []
+  },
+  "summary": {
+    "per_model_full_window": {
+      "gpt-6-sol": {
+        "windows": 1,
+        "accounts": [
+          "work"
+        ],
+        "cycle_ids": [
+          "work 2026-09-12 09:00"
+        ],
+        "avg_hours_per_window": 153,
+        "avg_input_per_window": 32000000,
+        "avg_output_per_window": 220000,
+        "avg_usd_per_window": 138.4,
+        "avg_usd_standard_per_window": 138.4,
+        "avg_credits_per_window": 3460,
+        "avg_credits_standard_per_window": 2900,
+        "avg_credits_fast_per_window": 560,
+        "avg_api_usd_from_credits_per_window": 138.4,
+        "usd_standard_per_pct": 1.38,
+        "plans": [
+          "?"
+        ],
+        "usd_per_pct": 1.38,
+        "input_per_pct": 320000,
+        "long_share_of_input": 0
+      }
+    },
+    "per_era_full_window": {},
+    "method": "Synthetic complete cycle with dominant model"
+  },
+  "daily": {
+    "2026-09-10": {
+      "personal": {
+        "gpt-6-astra": {
+          "model": "gpt-6-astra",
+          "context": "short",
+          "input": 8500000,
+          "cached": 7000000,
+          "output": 74000,
+          "requests": 6,
+          "usd": 104.75,
+          "usd_standard": 104.75,
+          "credits_standard": 2618.8,
+          "credits": 2618.8,
+          "credits_fast": 0,
+          "api_usd_from_credits": 104.75,
+          "billable_uncached": 1500000,
+          "billable_cached": 7000000,
+          "billable_output": 74000,
+          "fast_requests": 0,
+          "standard_requests": 4,
+          "unknown_requests": 0
+        },
+        "_usage_pct": 42
+      }
+    },
+    "2026-09-15": {
+      "work": {
+        "gpt-6-sol": {
+          "model": "gpt-6-sol",
+          "context": "short",
+          "input": 32000000,
+          "cached": 27000000,
+          "output": 220000,
+          "requests": 6,
+          "usd": 138.4,
+          "usd_standard": 138.4,
+          "credits_standard": 2900,
+          "credits": 3460,
+          "credits_fast": 560,
+          "api_usd_from_credits": 138.4,
+          "billable_uncached": 5000000,
+          "billable_cached": 27000000,
+          "billable_output": 220000,
+          "fast_requests": 2,
+          "standard_requests": 4,
+          "unknown_requests": 0
+        },
+        "_usage_pct": 100
+      }
+    }
+  },
+  "hourly": {
+    "2026-09-10T03:00Z": {
+      "personal": {
+        "gpt-6-astra": {
+          "model": "gpt-6-astra",
+          "context": "short",
+          "input": 8500000,
+          "cached": 7000000,
+          "output": 74000,
+          "requests": 6,
+          "usd": 104.75,
+          "usd_standard": 104.75,
+          "credits_standard": 2618.8,
+          "credits": 2618.8,
+          "credits_fast": 0,
+          "api_usd_from_credits": 104.75,
+          "billable_uncached": 1500000,
+          "billable_cached": 7000000,
+          "billable_output": 74000,
+          "fast_requests": 0,
+          "standard_requests": 4,
+          "unknown_requests": 0
+        },
+        "_usage_pct": 42
+      }
+    },
+    "2026-09-15T02:00Z": {
+      "work": {
+        "gpt-6-sol": {
+          "model": "gpt-6-sol",
+          "context": "short",
+          "input": 32000000,
+          "cached": 27000000,
+          "output": 220000,
+          "requests": 6,
+          "usd": 138.4,
+          "usd_standard": 138.4,
+          "credits_standard": 2900,
+          "credits": 3460,
+          "credits_fast": 560,
+          "api_usd_from_credits": 138.4,
+          "billable_uncached": 5000000,
+          "billable_cached": 27000000,
+          "billable_output": 220000,
+          "fast_requests": 2,
+          "standard_requests": 4,
+          "unknown_requests": 0
+        },
+        "_usage_pct": 100
+      }
+    }
+  },
+  "cycles": [
+    {
+      "account": "personal",
+      "plan": "?",
+      "start": "2026-09-08 11:00",
+      "end": "2026-09-11 17:00",
+      "start_utc": "2026-09-08T03:00Z",
+      "end_utc": "2026-09-11T09:00Z",
+      "peak_at": "2026-09-11 17:00",
+      "peak_at_utc": "2026-09-11T09:00Z",
+      "resets_at_utc": "2026-09-15 00:00",
+      "hours": 78,
+      "start_pct": 0,
+      "peak_pct": 42,
+      "end_pct": 42,
+      "consumed_pct": 42,
+      "complete": false,
+      "input": 8500000,
+      "output": 74000,
+      "usd": 104.75,
+      "usd_per_pct": 2.49,
+      "usd_standard": 104.75,
+      "usd_standard_per_pct": 2.49,
+      "credits": 2618.8,
+      "credits_per_pct": 62.35,
+      "credits_standard": 2618.8,
+      "credits_fast": 0,
+      "api_usd_from_credits": 104.75,
+      "api_usd_from_credits_per_pct": 2.49,
+      "by_model": {
+        "gpt-6-astra": {
+          "model": "gpt-6-astra",
+          "context": "short",
+          "input": 8500000,
+          "cached": 7000000,
+          "output": 74000,
+          "requests": 6,
+          "usd": 104.75,
+          "usd_standard": 104.75,
+          "credits_standard": 2618.8,
+          "credits": 2618.8,
+          "credits_fast": 0,
+          "api_usd_from_credits": 104.75,
+          "billable_uncached": 1500000,
+          "billable_cached": 7000000,
+          "billable_output": 74000,
+          "fast_requests": 0,
+          "standard_requests": 4,
+          "unknown_requests": 0
+        }
+      }
+    },
+    {
+      "account": "work",
+      "plan": "?",
+      "start": "2026-09-12 09:00",
+      "end": "2026-09-18 18:00",
+      "start_utc": "2026-09-12T01:00Z",
+      "end_utc": "2026-09-18T10:00Z",
+      "peak_at": "2026-09-18 18:00",
+      "peak_at_utc": "2026-09-18T10:00Z",
+      "resets_at_utc": "2026-09-19 00:00",
+      "hours": 153,
+      "start_pct": 0,
+      "peak_pct": 100,
+      "end_pct": 100,
+      "consumed_pct": 100,
+      "complete": true,
+      "input": 32000000,
+      "output": 220000,
+      "usd": 138.4,
+      "usd_per_pct": 1.38,
+      "usd_standard": 138.4,
+      "usd_standard_per_pct": 1.38,
+      "credits": 3460,
+      "credits_per_pct": 34.6,
+      "credits_standard": 2900,
+      "credits_fast": 560,
+      "api_usd_from_credits": 138.4,
+      "api_usd_from_credits_per_pct": 1.38,
+      "by_model": {
+        "gpt-6-sol": {
+          "model": "gpt-6-sol",
+          "context": "short",
+          "input": 32000000,
+          "cached": 27000000,
+          "output": 220000,
+          "requests": 6,
+          "usd": 138.4,
+          "usd_standard": 138.4,
+          "credits_standard": 2900,
+          "credits": 3460,
+          "credits_fast": 560,
+          "api_usd_from_credits": 138.4,
+          "billable_uncached": 5000000,
+          "billable_cached": 27000000,
+          "billable_output": 220000,
+          "fast_requests": 2,
+          "standard_requests": 4,
+          "unknown_requests": 0
+        }
+      }
+    }
+  ],
+  "current": {
+    "work": {
+      "weekly_used_percent": 32,
+      "weekly_resets_at_utc": "2026-09-28T00:00Z",
+      "last_record_utc": "2026-09-24T21:00Z",
+      "latest_quota_sample_utc": "2026-09-24T21:00Z",
+      "cycles_in_period": 1
+    },
+    "personal": {
+      "weekly_used_percent": 42,
+      "weekly_resets_at_utc": "2026-09-15T00:00Z",
+      "last_record_utc": "2026-09-11T09:00Z",
+      "latest_quota_sample_utc": "2026-09-11T09:00Z",
+      "cycles_in_period": 1
+    }
+  },
+  "capacity": {
+    "work": [
+      {
+        "kind": "weekly",
+        "first_sample_time": "2026-09-12T01:00:00Z",
+        "last_sample_time": "2026-09-18T10:00:00Z",
+        "consumed_percent": 100,
+        "partial": false,
+        "by_model_effort": [
+          {
+            "model": "gpt-6-sol",
+            "effort": "high",
+            "input": 32000000,
+            "cached": 27000000,
+            "output": 220000,
+            "per_1_percent": {
+              "input": 320000,
+              "output": 2200,
+              "billable_uncached": 50000,
+              "billable_cached": 270000,
+              "billable_output": 2200
+            }
+          }
+        ]
+      }
+    ],
+    "personal": []
+  }
+}

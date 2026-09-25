@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from scripts.providers.codex import scan
-from scripts.collect import collect, current_by_account
+from scripts.collect import collect, current_by_account, capacity_from_account_dates
 
 
 def event(timestamp, payload, event_type='event_msg'):
@@ -75,6 +75,14 @@ def write_rollout(home, name, rows):
 
 
 class CodexProviderTests(unittest.TestCase):
+    def test_capacity_respects_account_from_in_collector_zone(self):
+        windows = {'work': [{'first_sample_time': '2026-09-07T15:59:00Z'},
+                            {'first_sample_time': '2026-09-07T16:00:00Z'}],
+                   'personal': [{'first_sample_time': '2026-07-01T00:00:00Z'}]}
+        selected = capacity_from_account_dates(windows, {'work': '2026-09-08'}, 8)
+        self.assertEqual(selected['work'], windows['work'][1:])
+        self.assertEqual(selected['personal'], windows['personal'])
+
     def test_scan_rejects_symlinked_rollout_and_external_file(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp) / 'home'
