@@ -26,6 +26,7 @@ python3 scripts/render.py
 These write `prices.json`, `out/usage.json`, and `out/report.html`. Open the HTML
 in a browser with JavaScript enabled; no web server is needed. For a preview,
 open the included [example report](examples/report.html), which uses synthetic data.
+Regenerate its [sample data](examples/usage.sample.json) with `python3 examples/make_sample.py`.
 
 The report opens with the collection period and freshness, four summary figures,
 and the latest locally observed weekly quota state for each account. Daily usage
