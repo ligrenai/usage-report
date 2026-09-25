@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from scripts.providers.codex import scan
-from scripts.collect import collect
+from scripts.collect import collect, current_by_account
 
 
 def event(timestamp, payload, event_type='event_msg'):
@@ -126,6 +126,21 @@ class CodexProviderTests(unittest.TestCase):
                               bucket['requests'], bucket['usd']), (100, 20, 10, 1, 0.000528))
             self.assertEqual(report['hourly']['2026-07-01T00:00Z']['test']['gpt-5.6-sol'], bucket)
             self.assertEqual(report['cycles'], [])
+            self.assertEqual(report['current']['test']['last_record_utc'], '2026-07-01T00:00:01Z')
+            self.assertIsNone(report['current']['test']['weekly_used_percent'])
+            self.assertEqual(report['capacity']['test'], [])
+
+    def test_current_uses_latest_local_sample_outside_report_dates(self):
+        homes = {'a': '/unused', 'b': '/unused'}
+        records = [('2026-09-01T01:00:00Z', 'a'), ('2026-09-20T03:00:00Z', 'a')]
+        series = {'a': [('2026-09-01T00:00:00Z', 70, 1789000000, '?'),
+                        ('2026-09-20T02:00:00Z', 12, 1790000400, '?')]}
+        cycles = [{'account': 'a'}, {'account': 'a'}]
+        current = current_by_account(homes, records, series, cycles)
+        self.assertEqual(current['a']['weekly_used_percent'], 12)
+        self.assertEqual(current['a']['last_record_utc'], '2026-09-20T03:00:00Z')
+        self.assertEqual(current['a']['cycles_in_period'], 2)
+        self.assertIsNone(current['b']['weekly_resets_at_utc'])
 
     def scan_rows(self, rows):
         with tempfile.TemporaryDirectory() as temp:

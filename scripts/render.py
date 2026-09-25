@@ -17,10 +17,11 @@ CSS = r"""
   --bg: #f5f6f8; --surface: #fff; --soft: #f0f3f7; --ink: #182438;
   --muted: #586579; --line: #dce2ea; --accent: #315dcc; --good: #146950;
   --good-bg: #eaf5ee; --quota: #283648; --hatch: #fff;
-  --s0: #4163ca; --l0: #304a97; --s1: #167c70; --l1: #105c53;
+  --s0: #4163ca; --l0: #304a97; --s1: #6885e0; --l1: #4d67b0;
   --s2: #8b50b9; --l2: #683c8b; --s3: #b56228; --l3: #88491e;
   --s4: #b13f66; --l4: #852f4c; --s5: #486b86; --l5: #365065;
   --s6: #73792b; --l6: #565b20; --s7: #916052; --l7: #6d483e;
+  --other: #687485;
   --ease-out: cubic-bezier(.22, 1, .36, 1); --micro: 160ms;
 }
 body[data-theme="dark"] {
@@ -28,10 +29,11 @@ body[data-theme="dark"] {
   --bg: #101720; --surface: #182230; --soft: #202e40; --ink: #edf2fa;
   --muted: #acb9ca; --line: #344459; --accent: #94b7ff; --good: #91dfba;
   --good-bg: #203b34; --quota: #f2f5fa; --hatch: #101720;
-  --s0: #93adff; --l0: #7991de; --s1: #6fcab9; --l1: #56ac9a;
+  --s0: #93adff; --l0: #7991de; --s1: #b0c2ff; --l1: #8d9fdc;
   --s2: #c29ae5; --l2: #a77bc9; --s3: #efb17f; --l3: #d19160;
   --s4: #ee9ab5; --l4: #cc7c97; --s5: #95b8d6; --l5: #7799b8;
   --s6: #c7ce81; --l6: #a6af66; --s7: #d3aa97; --l7: #b68b77;
+  --other: #a8b6c8;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -146,7 +148,6 @@ tbody tr:hover { background: var(--soft); }
 .cycle-row:hover { background: var(--soft); }
 .cycle-value { text-align: right; font-weight: 650; }
 .cycle-value small { display: block; font-size: 12px; color: var(--muted); font-weight: 400; }
-.cycle-scale { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; margin: 12px 126px 0 348px; }
 .caveats { color: var(--muted); font-size: 12px; line-height: 1.8; padding: 6px 2px; overflow-wrap: anywhere; }
 .caveats h2 { font-size: 13px; color: var(--ink); margin: 8px 0; }
 .caveats ul { padding-left: 18px; margin: 0; }
@@ -168,7 +169,6 @@ noscript { display: block; padding: 32px; text-align: center; }
   .section-head { flex-wrap: wrap; }
   .cycle-row { grid-template-columns: 245px minmax(70px, 1fr) 105px; gap: 12px; }
   .cycle-meta { align-items: flex-start; }
-  .cycle-scale { margin-left: 269px; margin-right: 117px; }
 }
 @media (max-width: 640px) {
   main { padding: 20px 16px; }
@@ -187,7 +187,6 @@ noscript { display: block; padding: 32px; text-align: center; }
   .tabs button { padding: 8px 12px; }
   .cycle-row { grid-template-columns: 1fr 100px; gap: 8px; padding: 10px 8px; }
   .cycle-meta { grid-column: 1 / -1; }
-  .cycle-scale { margin-left: 8px; margin-right: 116px; }
   .detail-body { padding: 0 12px 14px; }
   summary { padding: 14px; }
 }
@@ -202,6 +201,71 @@ noscript { display: block; padding: 32px; text-align: center; }
   .panel, .weekly, .metric { break-inside: avoid; }
   body { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 }
+.overview { min-height: 0; }
+main { max-width: 1480px; }
+.header { margin-bottom: 16px; }
+.meta { max-width: 1000px; }
+.kpi-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.kpi { padding: 15px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; min-width: 0; }
+.kpi h2 { color: var(--muted); font-size: 12px; font-weight: 650; line-height: 1.35; }
+.kpi strong { display: block; margin-top: 4px; font-size: clamp(22px, 2.5vw, 32px); line-height: 1.2; letter-spacing: -.5px; overflow-wrap: anywhere; }
+.kpi .micro { line-height: 1.35; margin-top: 4px; }
+.accounts-section { margin-top: 18px; }
+.accounts-section h2 { margin-bottom: 9px; }
+.account-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.account-card { min-width: 0; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+.account-card h3 { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.account-card h3 strong { font-size: 21px; white-space: nowrap; }
+.account-card progress { width: 100%; height: 11px; margin: 7px 0; accent-color: var(--accent); }
+.account-card dl { margin: 0; display: grid; gap: 1px; font-size: 12px; }
+.account-card dl div { display: flex; justify-content: space-between; gap: 8px; }
+.account-card dt { color: var(--muted); }
+.account-card dd { margin: 0; text-align: right; }
+.model-mix { display: grid; gap: 3px; }
+.mix-row { display: grid; grid-template-columns: minmax(150px, 250px) minmax(60px, 1fr) 85px 55px; align-items: center; gap: 12px; padding: 5px 0; font-size: 13px; border-bottom: 1px solid var(--line); }
+.mix-row .model-label { min-width: 0; }
+.mix-track { height: 13px; border-radius: 4px; background: var(--soft); overflow: hidden; }
+.mix-fill { display: block; height: 100%; min-width: 2px; background: var(--series); border-radius: 4px; }
+.mix-fill.long { background: repeating-linear-gradient(135deg, transparent 0 4px, var(--hatch) 4px 5px), var(--series); }
+.mix-row strong, .mix-row small { text-align: right; }
+.mix-other summary { padding: 10px 0; min-height: 44px; }
+.cycle-groups { gap: 14px; margin: 12px 0; }
+.cycle-row { grid-template-columns: 260px minmax(80px, 1fr) 105px; padding: 5px 8px; gap: 12px; min-height: 38px; }
+.cycle-row.full { margin: 0; }
+.cycle-meta time { white-space: nowrap; font-size: 12px; }
+.cycle-value small { display: none; }
+.cycle-track { height: 15px; }
+.cycle-account { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.cycle-section { margin-top: 24px; }
+.capacity-tabs { margin: 12px 0; }
+.capacity-table { min-width: 760px; }
+.capacity-table th, .capacity-table td { padding: 7px 10px; }
+.capacity-account th { background: var(--soft); text-align: left; }
+.capacity-mixed { margin-top: 8px; }
+.account-card .stale-badge { display: inline-block; margin: 3px 0 0; }
+.account-card .reset-status { font-size: 13px; line-height: 1.25; white-space: normal; text-align: right; }
+.account-card progress.reset { accent-color: var(--muted); }
+.details-area { padding-top: 24px; }
+.mix-other summary .mix-row { flex: 1; }
+@media (max-width: 900px) { .account-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) {
+  .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .kpi { padding: 12px; }
+  .kpi strong { font-size: 22px; }
+  .account-cards { grid-template-columns: 1fr; gap: 8px; }
+  .account-card { padding: 10px 12px; }
+  .account-card dl { grid-template-columns: 1fr 1fr; gap: 0 10px; }
+  .account-card dl div { display: block; }
+  .account-card dd { text-align: left; }
+  .mix-row { grid-template-columns: minmax(95px, 1fr) 70px 42px; gap: 6px; }
+  .mix-track { grid-column: 1 / -1; grid-row: 2; }
+  .mix-row .model-label { font-size: 12px; overflow-wrap: anywhere; }
+  .cycle-row { grid-template-columns: minmax(0, 1fr) 82px; gap: 3px 8px; padding: 7px 0; }
+  .cycle-meta { grid-column: 1 / -1; }
+  .cycle-meta time { font-size: 11px; }
+  .cycle-track { grid-column: 1 / -1; grid-row: 2; }
+  .cycle-value { grid-column: 1 / -1; grid-row: 3; }
+}
 """
 
 
@@ -215,8 +279,10 @@ JAVASCRIPT = r"""
   // motion.csv: subtle micro feedback; standard chart growth; subtle scroll reveal.
   const motion = {chart: 400, count: 480, reveal: 350, stagger: 30, ease: 'cubic-bezier(.22,1,.36,1)'};
   const money = value => '$' + Number(value).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  const cardMoney = value => '$' + Number(value).toLocaleString('en-US', {minimumFractionDigits: value >= 100 ? 0 : 2, maximumFractionDigits: value >= 100 ? 0 : 2});
   const wholeMoney = value => '$' + Math.round(value).toLocaleString('en-US');
   const number = value => Number(value).toLocaleString('en-US', {maximumFractionDigits: 1});
+  const wholeNumber = value => Math.round(value).toLocaleString('en-US');
   const creditApiNote = data => {
     const fallback = data.meta.credits_per_api_usd || 25;
     const standard = data.meta.subscription_prices?.['gpt-5.6-sol']?.standard;
@@ -232,7 +298,7 @@ JAVASCRIPT = r"""
       (divisor === 1e9 ? ' B' : divisor === 1e6 ? ' M' : ' K');
   };
   const tokenNode = (value, label = '', tag = 'span') =>
-    el(tag, value == null ? {} : {title: number(value) + ' tokens'}, value == null ? '—' : label + tokens(value));
+    el(tag, value == null ? {} : {title: Number(value).toLocaleString('en-US', {maximumFractionDigits: 9}) + ' tokens'}, value == null ? '—' : label + tokens(value));
   const family = key => key.replace(/\[1m\]$/, '');
   const isLong = key => key.endsWith('[1m]');
   const entries = bucket => Object.entries(bucket || {}).filter(([key, value]) => !key.startsWith('_') && value && typeof value === 'object');
@@ -297,9 +363,18 @@ JAVASCRIPT = r"""
 
   let localDaily = new Map();
   let data, modelKeys = [], bases = [], days = [], selected = null, currentRows = [];
-  let chartSegments = new Map(), countJobs = new Set(), cycleObserver;
+  let chartSegments = new Map(), countJobs = new Set();
   let tooltipTarget = null, tooltipPinned = false, tooltipTimer, sourceBusy = false;
-  const color = key => 'var(--' + (isLong(key) ? 'l' : 's') + (bases.indexOf(family(key)) % 8) + ')';
+  const color = key => {
+    const base = family(key);
+    if (!/auto-review|reserve|astra|luna|terra|sol/.test(base) && base !== 'gpt-5.5') return 'var(--other)';
+    const palette = base.includes('auto-review') ? 6 : base.includes('reserve') ? 5 : base.includes('astra') ? 2 :
+      base.includes('luna') ? 3 : base.includes('terra') ? 4 : base === 'gpt-5.5' ? 7 : base.includes('sol') ? 0 : 1;
+    const shade = base.startsWith('gpt-6-') && palette === 0 ? 1 : palette;
+    const baseColor = 'var(--' + (isLong(key) ? 'l' : 's') + shade + ')';
+    return base.startsWith('gpt-6-') && palette !== 0 ?
+      'color-mix(in srgb, ' + baseColor + ' 82%, var(--surface))' : baseColor;
+  };
   function swatch(key) {
     const node = el('i', {class: 'swatch' + (isLong(key) ? ' long' : ''), 'aria-hidden': 'true'});
     node.style.setProperty('--series', color(key));
@@ -317,13 +392,13 @@ JAVASCRIPT = r"""
   }
   function countUp(node, value) {
     node.setAttribute('aria-label', money(value) + ' USD');
-    const visible = el('span', {'aria-hidden': 'true'}, money(value));
+    const visible = el('span', {'aria-hidden': 'true'}, cardMoney(value));
     node.append(visible);
     if (reduced.matches) return;
-    const start = performance.now(), job = {id: 0, finish: () => { visible.textContent = money(value); }};
+    const start = performance.now(), job = {id: 0, finish: () => { visible.textContent = cardMoney(value); }};
     const tick = now => {
       const t = Math.min(1, (now - start) / motion.count);
-      visible.textContent = money(value * (1 - Math.pow(1 - t, 3)));
+      visible.textContent = cardMoney(value * (1 - Math.pow(1 - t, 3)));
       if (t < 1) job.id = requestAnimationFrame(tick);
       else countJobs.delete(job);
     };
@@ -338,7 +413,6 @@ JAVASCRIPT = r"""
     if (!reduced.matches) return;
     stopCounts();
     document.getAnimations?.().forEach(a => a.cancel());
-    cycleObserver?.disconnect();
     document.querySelectorAll('.cycle-fill').forEach(n => { n.style.transform = 'none'; });
   });
 
@@ -354,6 +428,7 @@ JAVASCRIPT = r"""
       year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
     }).format(date) : '—';
   };
+  const shortTime = value => { const d = new Date(value); return Number.isFinite(d.getTime()) ? String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') : '—'; };
   const complete = c => c.peak_pct >= (data.meta.complete_pct ?? 95);
   const quotaLabel = 'quota % (sum over accounts)';
   function rebucketHourly() {
@@ -419,15 +494,20 @@ JAVASCRIPT = r"""
     const totals = [...models].map(([key, value]) => [key, value.usd]).sort((a, b) => b[1] - a[1]);
     const grand = totals.reduce((value, [, usd]) => value + usd, 0);
     $('grand-total').textContent = 'All models total ' + money(grand) + ' USD';
-    const cards = totals.map(([base, usd]) => {
-      const card = el('article', {class: 'metric', 'data-family': base});
-      const amount = el('div', {class: 'amount'});
-      countUp(amount, usd);
-      card.append(modelLabel(base, 'h3'), amount, el('p', {class: 'micro'},
-        'Share of period ' + (grand ? number(usd / grand * 100) : '0') + '%'));
+    const rows = rowsFor(null), credits = sum(rows, 'credits'), standardCredits = sum(rows, 'credits_standard'), fastCredits = sum(rows, 'credits_fast'), creditUsd = sum(rows, 'api_usd_from_credits');
+    const full = data.cycles.filter(complete), mid = median(full.map(c => c.usd));
+    const stats = [
+      ['API-equivalent USD', cardMoney(grand), 'Value at API rates · not money paid'],
+      ['Subscription credits', wholeNumber(credits), 'Estimated consumption · Fast ' + wholeNumber(fastCredits)],
+      ['Complete cycles', number(full.length), 'Peak ≥' + number(data.meta.complete_pct ?? 95) + '%'],
+      ['Median per complete cycle', mid == null ? '—' : cardMoney(mid), 'Raw cycle USD · mixed models included']
+    ].map(([label, value, note]) => {
+      const card = el('article', {class: 'kpi'});
+      card.append(el('h2', {}, label), el('strong', {}, value), el('p', {class: 'micro'}, note));
       return card;
     });
-    replace('metrics', ...(cards.length ? cards : [el('p', {class: 'empty'}, 'No usage records in this date range.')]));
+    replace('kpis', ...stats);
+    renderAccounts(); renderModelMix(totals, grand);
     const groups = new Map();
     for (const cycle of data.cycles.filter(complete)) {
       const lead = dominant(cycle);
@@ -436,7 +516,7 @@ JAVASCRIPT = r"""
     }
     const weekly = [...groups].sort((a, b) => b[1].length - a[1].length).map(([base, values]) => {
       const stat = el('div', {class: 'weekly-stat', 'data-family': base || 'tie'});
-      const amount = el('span', {class: 'weekly-amount'}, money(median(values)));
+      const amount = el('span', {class: 'weekly-amount'}, cardMoney(median(values)));
       stat.append(el('p', {class: 'micro'}, base ? base + ' dominant' : 'Tied or unidentified dominant family'), amount,
         el('p', {class: 'micro'}, 'Median · ' + values.length + ' complete cycles'));
       return stat;
@@ -444,11 +524,10 @@ JAVASCRIPT = r"""
     replace('weekly-values', ...(weekly.length ? weekly : [el('p', {class: 'sub'}, 'No complete cycles available.')]));
     $('weekly-range').textContent = 'Grouped by highest-USD model family';
     $('weekly-note').textContent = 'Raw complete cycles; includes mixed usage, without scaling to 100%.';
-    const rows = rowsFor(null), credits = sum(rows, 'credits'), standardCredits = sum(rows, 'credits_standard'), fastCredits = sum(rows, 'credits_fast'), creditUsd = sum(rows, 'api_usd_from_credits');
     const cards2 = [
       ['Subscription credits consumed', number(credits) + ' credits', 'Estimated with observed Standard/Fast tier; standard baseline ' + number(standardCredits)],
       ['Fast / priority credits', number(fastCredits) + ' credits', 'Fast portion of consumed credits · ' + (credits ? number(fastCredits / credits * 100) : '0') + '%'],
-      ['Current API equivalent from credits', money(creditUsd) + ' USD', creditApiNote(data)]
+      ['Current API equivalent from credits', cardMoney(creditUsd) + ' USD', creditApiNote(data)]
     ].map(([label, amount, note]) => {
       const card = el('article', {class: 'metric billing-metric'});
       card.append(el('h3', {}, label), el('div', {class: 'amount'}, amount), el('p', {class: 'micro'}, note));
@@ -456,6 +535,54 @@ JAVASCRIPT = r"""
     });
     replace('billing-metrics', ...cards2);
     $('billing-note').textContent = 'Credits are subscription consumption estimates; this conversion uses current API Standard rates as an approximate reference, not an official subscription billing rule. Unknown-tier records are priced at Standard speed.';
+  }
+
+  function renderAccounts() {
+    const current = data.current;
+    $('current-note').hidden = !!current;
+    $('account-cards').hidden = !current;
+    if (!current) return;
+    const snapshot = Date.parse(data.meta.generated_utc || '');
+    const cards = data.meta.accounts.map(account => {
+      const value = current[account] || {}, card = el('article', {class: 'account-card'});
+      const reset = Date.parse(value.weekly_resets_at_utc || ''), last = Date.parse(value.last_record_utc || '');
+      const resetSince = Number.isFinite(snapshot) && Number.isFinite(reset) && reset < snapshot;
+      const ageDays = Number.isFinite(snapshot) && Number.isFinite(last) ? (snapshot - last) / 86400000 : 0;
+      const heading = el('h3'); heading.append(el('span', {}, account),
+        el('strong', resetSince ? {class: 'reset-status'} : {}, resetSince ? 'Reset since last record' : pct(value.weekly_used_percent)));
+      if (ageDays > 1) card.append(el('span', {class: 'badge stale-badge'}, 'Stale · last seen ' + Math.floor(ageDays) + ' d ago'));
+      const bar = el('progress', {class: resetSince ? 'reset' : '', max: 100,
+        value: resetSince ? 0 : Math.min(100, Math.max(0, Number(value.weekly_used_percent) || 0)),
+        'aria-label': account + (resetSince ? ' weekly quota reset since last record; current usage unknown' : ' latest observed weekly quota used')});
+      const details = el('dl');
+      for (const [label, valueText] of [['Resets', localTime(value.weekly_resets_at_utc)],
+        ['Last record', localTime(value.last_record_utc)], ['Cycles in period', number(value.cycles_in_period ?? 0)]]) {
+        const row = el('div'); row.append(el('dt', {}, label), el('dd', {}, valueText)); details.append(row);
+      }
+      card.prepend(heading); card.append(bar, details); return card;
+    });
+    replace('account-cards', ...cards);
+  }
+
+  function renderModelMix(totals, grand) {
+    const major = totals.filter(([, usd]) => grand && usd / grand >= .01);
+    const minor = totals.filter(([, usd]) => !grand || usd / grand < .01);
+    const makeRow = (key, usd) => {
+      const row = el('div', {class: 'mix-row'}), track = el('div', {class: 'mix-track', 'aria-hidden': 'true'});
+      const fill = el('span', {class: 'mix-fill' + (isLong(key) ? ' long' : '')});
+      fill.style.width = (grand ? usd / grand * 100 : 0) + '%';
+      fill.style.setProperty('--series', color(key)); track.append(fill);
+      row.append(key === 'Other' ? el('span', {}, 'Other') : modelLabel(key), track,
+        el('strong', {}, cardMoney(usd)), el('small', {}, number(grand ? usd / grand * 100 : 0) + '%'));
+      return row;
+    };
+    const minorTotal = minor.reduce((n, [, usd]) => n + usd, 0);
+    $('mix-other').hidden = !minor.length;
+    if (minor.length) {
+      replace('mix-other-summary', makeRow('Other', minorTotal));
+      replace('mix-other-rows', ...minor.map(([key, usd]) => makeRow(key, usd)));
+    }
+    replace('model-mix', ...(major.length ? major.map(([key, usd]) => makeRow(key, usd)) : [el('p', {class: 'empty'}, 'No usage records in this date range.')]));
   }
 
   function renderTabs() {
@@ -500,20 +627,22 @@ JAVASCRIPT = r"""
     $('interaction-status').textContent = 'Daily usage switched to ' + (account == null ? 'All accounts' : account) + '.';
   }
   function renderLegend(id, keys, quota = false) {
-    const items = keys.map(key => {
-      const values = id === 'daily-legend' ? currentRows.map(row => row.models.get(key)).filter(Boolean) :
-        data.cycles.map(cycle => cycle.by_model[key]).filter(Boolean);
-      const detail = key + ' · ' + money(sum(values, 'usd')) + ' · input ' + tokens(sum(values, 'input')) +
-        ' · output ' + tokens(sum(values, 'output'));
-      const rawDetail = 'Input ' + number(sum(values, 'input')) + ' tokens · output ' + number(sum(values, 'output')) + ' tokens';
-      const node = el('span', {class: 'legend-item', tabindex: 0, title: detail + '\n' + rawDetail, 'aria-label': detail});
-      node.append(swatch(key), document.createTextNode(key));
-      return node;
+    const categories = new Map();
+    for (const key of keys) {
+      const base = family(key);
+      const group = base.includes('auto-review') ? 'Auto-review' : base.includes('reserve') ? 'Reserve' :
+        base.includes('astra') ? 'Astra' : base.includes('luna') ? 'Luna' : base.includes('terra') ? 'Terra' :
+        base === 'gpt-5.5' ? 'GPT-5.5' : base.includes('sol') ? 'Sol' : 'Other';
+      if (!categories.has(group)) categories.set(group, key);
+    }
+    const items = [...categories].map(([label, key]) => {
+      const node = el('span', {class: 'legend-item'});
+      node.append(swatch(key), document.createTextNode(label)); return node;
     });
+    if (keys.some(isLong)) items.push(el('span', {class: 'legend-item'}, 'Hatched = [1m] long context'));
     if (quota) {
       const line = el('span', {class: 'legend-item'}), mark = el('i', {class: 'line-key', 'aria-hidden': 'true'});
-      line.append(mark, document.createTextNode(quotaLabel + ' · right axis'));
-      items.push(line);
+      line.append(mark, document.createTextNode('Quota used · right axis')); items.push(line);
     }
     replace(id, ...items);
   }
@@ -703,9 +832,9 @@ JAVASCRIPT = r"""
   const th = (text, attrs = {}) => el('th', {scope: 'col', ...attrs}, text);
   const td = text => el('td', {}, text);
   const hasModelValues = value => ['input', 'output', 'usd'].some(field => Number(value?.[field]) > 0);
-  function windowCard(label, value, index) {
+  function windowCard(label, value) {
     const card = el('article', {class: 'metric window-card', 'data-window': label});
-    card.style.setProperty('--series', 'var(--s' + index % 8 + ')');
+    card.style.setProperty('--series', color(label));
     card.append(el('h3', {}, label), el('p', {class: 'micro'}, 'Average API USD per full window'));
     const amount = el('div', {class: 'amount'}); countUp(amount, value.avg_usd_per_window); card.append(amount);
     const stats = el('dl', {class: 'window-stats'});
@@ -714,13 +843,16 @@ JAVASCRIPT = r"""
       ['Average output tokens', tokens(value.avg_output_per_window)],
       ['Average subscription credits', number(value.avg_credits_per_window)],
       ['Average Fast credits', number(value.avg_credits_fast_per_window || 0)],
-      ['Credits → API USD', money(value.avg_api_usd_from_credits_per_window || 0)],
+      ['Credits → API USD', cardMoney(value.avg_api_usd_from_credits_per_window || 0)],
       ['Hours to consume a window', number(value.avg_hours_per_window) + ' h'],
       ['USD per 1 % quota', money(value.usd_per_pct)],
       ['Input tokens per 1 % quota', tokens(value.input_per_pct)],
       ['Long-context share of input', pct(value.long_share_of_input * 100)]
     ]) {
       const stat = el('div'); stat.append(el('dt', {}, name), el('dd', {}, text)); stats.append(stat);
+      if (name === 'Average input tokens') stat.title = value.avg_input_per_window.toLocaleString('en-US') + ' tokens';
+      if (name === 'Average output tokens') stat.title = value.avg_output_per_window.toLocaleString('en-US') + ' tokens';
+      if (name === 'Input tokens per 1 % quota') stat.title = value.input_per_pct.toLocaleString('en-US') + ' tokens';
     }
     card.append(stats, el('p', {class: 'micro'}, value.windows + (value.windows === 1 ? ' window' : ' windows') +
       ' · accounts: ' + (value.accounts.join(', ') || 'none')));
@@ -729,10 +861,77 @@ JAVASCRIPT = r"""
   function renderFullWindows() {
     const modelEntries = Object.entries(data.summary?.per_model_full_window || {}).sort(([a], [b]) => a.localeCompare(b));
     $('model-window-details').hidden = !modelEntries.length;
-    const cards = modelEntries.map(([model, value], index) => windowCard(model, value, index));
+    const cards = modelEntries.map(([model, value]) => windowCard(model, value));
     $('model-window-method').textContent = 'Complete cycles (peak ≥' + number(data.meta.complete_pct ?? 95) +
       '%, consumed ≥50 points), with one base model ≥75% of input. Each window is scaled to 100% and averaged by model.';
     replace('model-window-cards', ...cards);
+  }
+  let capacityKind = 'weekly';
+  function renderCapacity() {
+    const capacity = data.capacity;
+    $('capacity-note').textContent = capacity ?
+      'Median tokens per 1% of quota. A window counts only if it is complete (observed 0→100%) and one model · effort used at least 75% of its input tokens. Partial and mixed windows are left out. Billable tokens weight long context by price ratio.' :
+      'Capacity data is unavailable in this older report.';
+    $('capacity-tabs').hidden = !capacity;
+    $('capacity-panel').hidden = !capacity;
+    $('capacity-mixed').hidden = !capacity;
+    if (!capacity) return;
+    const kinds = [['weekly', 'Weekly'], ['five_hour', 'Five-hour']];
+    const chooseKind = kind => { capacityKind = kind; renderCapacity(); $('capacity-' + kind).focus(); };
+    const buttons = kinds.map(([kind, label], index) => {
+      const active = kind === capacityKind;
+      const button = el('button', {type: 'button', role: 'tab', id: 'capacity-' + kind,
+        'aria-controls': 'capacity-panel', 'aria-selected': active, tabindex: active ? 0 : -1}, label);
+      button.addEventListener('click', () => chooseKind(kind));
+      button.addEventListener('keydown', event => {
+        const next = event.key === 'ArrowRight' ? (index + 1) % kinds.length :
+          event.key === 'ArrowLeft' ? (index + kinds.length - 1) % kinds.length :
+          event.key === 'Home' ? 0 : event.key === 'End' ? kinds.length - 1 : null;
+        if (next == null) return;
+        event.preventDefault(); chooseKind(kinds[next][0]);
+      });
+      return button;
+    });
+    replace('capacity-tabs', ...buttons);
+    $('capacity-panel').setAttribute('aria-labelledby', 'capacity-' + capacityKind);
+    const table = el('table', {class: 'capacity-table'}), head = el('thead'), heading = el('tr');
+    table.append(el('caption', {}, (capacityKind === 'weekly' ? 'Weekly' : 'Five-hour') + ' capacity · K/M/B tokens (raw counts on hover)'));
+    ['Model · effort', 'Qualifying windows', 'Median input / 1%', 'Median output / 1%',
+      'Median billable input / 1%', 'Median billable output / 1%'].forEach(label => heading.append(th(label, {scope: 'col'})));
+    head.append(heading); table.append(head);
+    let mixed = 0;
+    for (const account of data.meta.accounts) {
+      const groups = new Map();
+      for (const window of capacity[account] || []) {
+        if (window.kind !== capacityKind || window.partial || window.consumed_percent <= 0) continue;
+        const items = window.by_model_effort || [];
+        const totalInput = sum(items, 'input');
+        const qualifying = items.filter(item => totalInput > 0 && Number(item.input) / totalInput >= .75 &&
+          Number.isFinite(item.per_1_percent?.input));
+        if (totalInput > 0 && !qualifying.length) mixed++;
+        for (const item of qualifying) {
+          const key = JSON.stringify([item.model, item.effort]);
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(item.per_1_percent);
+        }
+      }
+      const body = el('tbody'), accountRow = el('tr', {class: 'capacity-account'});
+      accountRow.append(th(account, {colspan: 6, scope: 'rowgroup'})); body.append(accountRow);
+      for (const [key, values] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
+        const [model, effort] = JSON.parse(key), row = el('tr');
+        const middle = field => median(values.map(field));
+        row.append(th(model + ' · ' + effort, {scope: 'row'}), td(wholeNumber(values.length)),
+          tokenNode(middle(v => v.input), '', 'td'), tokenNode(middle(v => v.output), '', 'td'),
+          tokenNode(middle(v => Number(v.billable_uncached) + Number(v.billable_cached)), '', 'td'),
+          tokenNode(middle(v => v.billable_output), '', 'td'));
+        body.append(row);
+      }
+      if (!groups.size) { const row = el('tr'); row.append(el('td', {colspan: 6}, 'No qualifying windows.')); body.append(row); }
+      table.append(body);
+    }
+    replace('capacity-panel', wrapTable(table, 'Plan capacity'));
+    $('capacity-mixed').textContent = mixed + ' complete ' + (capacityKind === 'weekly' ? 'weekly' : 'five-hour') +
+      ' window' + (mixed === 1 ? '' : 's') + ' left out as mixed.';
   }
   function renderDailyTable() {
     const accounts = selected == null ? data.meta.accounts : [selected];
@@ -800,9 +999,8 @@ JAVASCRIPT = r"""
     const cycles = [...data.cycles].sort((a, b) => a.account.localeCompare(b.account) || a.start_utc.localeCompare(b.start_utc));
     const used = modelKeys;
     const maximum = axisMax(Math.max(1, ...cycles.map(c => c.usd)));
-    const groups = [], fills = [];
-    renderLegend('cycle-legend', used);
-    $('cycle-range').textContent = 'One row per reset window, with full observed start and end in local time';
+    const groups = [];
+    $('cycle-range').textContent = 'One row per observed reset window · bars compare API-equivalent USD across cycles';
     for (const account of data.meta.accounts) {
       const rows = cycles.filter(c => c.account === account), group = el('section', {class: 'cycle-account', 'aria-label': account + ' quota cycles'});
       const heading = el('div', {class: 'account-title'});
@@ -816,7 +1014,7 @@ JAVASCRIPT = r"""
           api_usd_from_credits: c.api_usd_from_credits, models: new Map(entries(c.by_model)), quotas: new Map()});
         const label = el('div', {class: 'cycle-meta'});
         label.append(el('span', {class: 'badge'}, number(c.consumed_pct) + ' %'),
-          el('span', {}, localTime(c.start_utc) + ' → ' + localTime(c.end_utc)));
+          el('time', {}, shortTime(c.start_utc) + ' → ' + shortTime(c.end_utc)));
         if (complete(c)) label.append(el('span', {class: 'complete-mark', title: 'Complete: peak reached threshold', 'aria-label': 'Complete cycle'}, '✓'));
         const track = el('div', {class: 'cycle-track', 'aria-hidden': 'true'}), fill = el('div', {class: 'cycle-fill'});
         fill.style.width = (c.usd / maximum * 100) + '%';
@@ -828,7 +1026,7 @@ JAVASCRIPT = r"""
           segment.style.width = (denominator ? value / denominator * 100 : 0) + '%';
           segment.style.setProperty('--series', color(key)); fill.append(segment);
         }
-        track.append(fill); fills.push(fill);
+        track.append(fill);
         const amount = el('div', {class: 'cycle-value'}, money(c.usd));
         amount.append(el('small', {}, number(c.credits) + ' credits'), el('small', {}, 'Fast ' + number(c.credits_fast || 0)),
           el('small', {}, (c.usd_per_pct == null ? '—' : money(c.usd_per_pct)) + ' / 1%'));
@@ -837,19 +1035,6 @@ JAVASCRIPT = r"""
       groups.push(group);
     }
     replace('cycle-groups', ...(groups.length ? groups : [el('p', {class: 'empty'}, 'No quota cycle records yet.')]));
-    replace('cycle-scale', el('span', {}, '$0'), el('span', {}, wholeMoney(maximum) + ' USD'));
-    cycleObserver?.disconnect();
-    if (!reduced.matches && 'IntersectionObserver' in window) {
-      cycleObserver = new IntersectionObserver(observations => {
-        observations.filter(o => o.isIntersecting).forEach((observation, i) => {
-          const fill = observation.target.firstElementChild;
-          fill.style.transform = 'none';
-          animate(fill, [{transform: 'scaleX(0)'}, {transform: 'scaleX(1)'}], motion.reveal, Math.min(i, 4) * motion.stagger);
-          cycleObserver.unobserve(observation.target);
-        });
-      }, {threshold: .15});
-      fills.forEach(fill => { fill.style.transform = 'scaleX(0)'; cycleObserver.observe(fill.parentElement); });
-    }
     renderCycleTable(cycles, used);
   }
   function renderCycleTable(cycles, keys) {
@@ -956,10 +1141,11 @@ JAVASCRIPT = r"""
     $('daily-heading').textContent = 'Daily usage' + (data.meta.accounts.length === 1 ? ' · ' + selected : '');
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const offset = -new Date().getTimezoneOffset() / 60;
-    $('period').textContent = (days[0] || '—') + ' — ' + (days.at(-1) || '—') + ' · ' + data.meta.accounts.length +
-      (data.meta.accounts.length === 1 ? ' account' : ' accounts') + ' · Times shown in ' + zone + ' (UTC' + (offset >= 0 ? '+' : '') + offset + ')';
-    $('generated').textContent = 'Local snapshot · ' + localTime(data.meta.generated);
-    renderFullWindows(); renderSummary(); renderTabs(); renderDaily(); renderDailyTable(); renderCycles(); renderPrices(); renderCaveats();
+    $('period').textContent = (days[0] || '—') + ' — ' + (days.at(-1) || '—') + ' · ' + data.meta.accounts.join(', ') +
+      ' · Times shown in ' + zone + ' (UTC' + (offset >= 0 ? '+' : '') + offset + ')';
+    $('generated').textContent = 'Snapshot collected ' + (data.meta.generated_utc ? localTime(data.meta.generated_utc) :
+      data.meta.generated + ' (UTC' + (data.meta.tz_offset_hours >= 0 ? '+' : '') + data.meta.tz_offset_hours + ')');
+    renderFullWindows(); renderSummary(); renderTabs(); renderDaily(); renderDailyTable(); renderCycles(); renderCapacity(); renderPrices(); renderCaveats();
   }
 
   let embedded;
@@ -1046,63 +1232,30 @@ def render(data, title='Codex usage · API value and subscription credits', them
   <header class="header">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M5 18V12M12 18V5M19 18V9"/></svg></span>
-      <div><p class="eyebrow">LOCAL USAGE / API VALUE</p><h1>{title}</h1><p class="meta" id="period"></p></div>
+      <div><p class="eyebrow">LOCAL USAGE / API VALUE</p><h1>{title}</h1><p class="meta" id="period"></p><p class="meta" id="generated"></p></div>
     </div>
     <div class="header-actions"><button type="button" id="theme-toggle" aria-pressed="false">Switch to dark</button></div>
   </header>
-  <details class="disclosure" id="model-window-details" hidden>
-    <summary>Full weekly quota window · by model</summary>
-    <div class="detail-body"><p class="sub" id="model-window-method"></p><div class="window-cards" id="model-window-cards"></div></div>
-  </details>
-  <section aria-labelledby="totals-heading">
-    <div class="heading-row"><h2 id="totals-heading">API-equivalent value during this period</h2><span class="micro" id="grand-total"></span></div>
-    <div class="metrics" id="metrics"></div>
-  </section>
-  <section class="panel" aria-labelledby="billing-heading">
-    <div class="heading-row"><h2 id="billing-heading">Subscription credits and Fast usage</h2><span class="micro">Standard baseline, observed multiplier, and API-equivalent conversion</span></div>
-    <div class="metrics" id="billing-metrics"></div>
-    <p class="sub" id="billing-note"></p>
-  </section>
-  <section class="weekly" aria-labelledby="weekly-heading">
-    <div><h2 id="weekly-heading">Median value of observed complete cycles</h2><p class="micro" id="weekly-range"></p><p class="micro" id="weekly-note"></p></div>
-    <div class="weekly-values" id="weekly-values"></div>
-  </section>
+  <section aria-label="Period summary"><div class="kpi-strip" id="kpis"></div></section>
+  <section class="accounts-section" aria-labelledby="accounts-heading"><h2 id="accounts-heading">Accounts now</h2><p class="sub">Latest locally observed weekly quota, independent of the chart date range.</p><p class="sub" id="current-note" hidden>Current account status is unavailable in this older report.</p><div class="account-cards" id="account-cards"></div></section>
   <section class="panel" aria-labelledby="daily-heading">
-    <div class="section-head">
-      <div><h2 id="daily-heading" tabindex="-1">Daily usage</h2><p class="sub" id="daily-summary"></p></div>
-      <div class="tabs" role="tablist" aria-label="Choose account for daily usage" id="account-tabs"></div>
-    </div>
-    <div id="daily-panel" role="tabpanel" tabindex="0">
-      <div class="legend" id="daily-legend" aria-label="Model legend"></div>
-      <div class="chart-scroll" id="daily-chart"></div>
-      <div class="chart-footer"><span id="quota-note"></span><a href="#daily-details" id="show-daily-table">View daily details ↓</a></div>
-    </div>
+    <div class="section-head"><div><h2 id="daily-heading" tabindex="-1">Daily usage</h2><p class="sub" id="daily-summary"></p></div><div class="tabs" role="tablist" aria-label="Choose account for daily usage" id="account-tabs"></div></div>
+    <div id="daily-panel" role="tabpanel" tabindex="0"><div class="legend" id="daily-legend" aria-label="Model legend"></div><div class="chart-scroll" id="daily-chart"></div><div class="chart-footer"><span id="quota-note"></span><a href="#daily-details" id="show-daily-table">View daily details ↓</a></div></div>
   </section>
 </div>
+<section class="panel" aria-labelledby="mix-heading"><div class="section-head"><div><h2 id="mix-heading">Model mix</h2><p class="sub">Ranked by API-equivalent USD · model keys below 1% are grouped below</p></div><span class="micro" id="grand-total"></span></div><div class="model-mix" id="model-mix"></div><details class="mix-other" id="mix-other" hidden><summary id="mix-other-summary"></summary><div id="mix-other-rows"></div></details></section>
+<section class="cycle-section" aria-labelledby="cycle-heading"><h2 id="cycle-heading">Weekly quota cycles</h2><p class="sub" id="cycle-range"></p><p class="sub">Badges show quota percentage points consumed; ✓ marks a complete cycle. Focus or tap a row for details. Bar length shows API-equivalent USD.</p><div class="cycle-groups" id="cycle-groups"></div></section>
+<section class="panel" aria-labelledby="capacity-heading"><h2 id="capacity-heading">Plan capacity</h2><p class="sub" id="capacity-note"></p><div class="tabs capacity-tabs" role="tablist" aria-label="Choose capacity window" id="capacity-tabs"></div><div id="capacity-panel" role="tabpanel" tabindex="0"></div><p class="sub capacity-mixed" id="capacity-mixed"></p></section>
 <div class="details-area">
-  <details class="disclosure" id="daily-details">
-    <summary id="daily-details-heading">Daily details · models and quota</summary>
-    <div class="detail-body"><p class="sub">Follows the account selection above. Each row is one day; quota % is percentage points consumed. Totals cover observed accounts, not average utilisation. Credits are subscription estimates; API USD is a separate rate view.</p><div id="daily-table"></div></div>
-  </details>
-  <section class="cycle-section" aria-labelledby="cycle-heading">
-    <h2 id="cycle-heading">Weekly quota cycles</h2>
-    <p class="sub" id="cycle-range"></p>
-    <p class="sub">Badges show the percentage consumed; a check marks cycles that reached the complete threshold. Hover, focus, or tap a bar for details. Bars show raw API USD, with subscription credits alongside.</p>
-    <div class="legend" id="cycle-legend" aria-label="Cycle model legend"></div>
-    <div class="cycle-scale" id="cycle-scale" aria-hidden="true"></div>
-    <div class="cycle-groups" id="cycle-groups"></div>
-    <details class="disclosure" id="cycle-details">
-      <summary id="cycle-details-heading">Cycle details · tokens and USD by model</summary>
-      <div class="detail-body"><p class="sub">USD / 1% quota uses cycle API USD ÷ max(peak minus starting percentage points, 1). Credits / 1% uses estimated subscription credits with the same denominator. Each model key, including [1m], has its own columns.</p><div id="cycle-table"></div></div>
-    </details>
-  </section>
-  <details class="disclosure" id="price-details">
-    <summary>Pricing · API rates and subscription credits</summary>
-    <div class="detail-body"><p class="sub">Only observed models and contexts are listed. API rates and subscription credits are per million tokens; cache writes are excluded.</p><div id="price-table"></div><p class="sub" id="price-note"></p></div>
-  </details>
-  <aside class="caveats" aria-labelledby="caveats-heading"><h2 id="caveats-heading">Caveats</h2><div id="caveat-list"></div></aside>
+  <h2>Details</h2>
+  <details class="disclosure" id="daily-details"><summary id="daily-details-heading">Daily details · models and quota</summary><div class="detail-body"><p class="sub">Follows the account selection above. Each row is one day; quota % is percentage points consumed. Totals cover observed accounts, not average utilisation. Credits are subscription estimates; API USD is a separate rate view.</p><div id="daily-table"></div></div></details>
+  <details class="disclosure" id="cycle-details"><summary id="cycle-details-heading">Cycle details · tokens and USD by model</summary><div class="detail-body"><p class="sub">USD / 1% quota uses cycle API USD ÷ max(peak minus starting percentage points, 1). Credits / 1% uses estimated subscription credits with the same denominator. Each model key, including [1m], has its own columns.</p><div id="cycle-table"></div></div></details>
+  <details class="disclosure" id="model-window-details" hidden><summary>Full weekly quota window · by model</summary><div class="detail-body"><p class="sub">A separate modeled estimate from complete, model-dominant cycles; each observed cycle is scaled to 100%.</p><p class="sub" id="model-window-method"></p><div class="window-cards" id="model-window-cards"></div></div></details>
+  <details class="disclosure"><summary>Subscription billing breakdown</summary><div class="detail-body"><div class="metrics" id="billing-metrics"></div><p class="sub" id="billing-note"></p><div class="weekly"><div><h2 id="weekly-heading">Median value of observed complete cycles</h2><p class="micro" id="weekly-range"></p><p class="micro" id="weekly-note"></p></div><div class="weekly-values" id="weekly-values"></div></div></div></details>
+  <details class="disclosure" id="price-details"><summary>Pricing · API rates and subscription credits</summary><div class="detail-body"><p class="sub">Only observed models and contexts are listed. API rates and subscription credits are per million tokens; cache writes are excluded.</p><div id="price-table"></div><p class="sub" id="price-note"></p></div></details>
+  <details class="disclosure"><summary>Caveats and methodology</summary><div class="detail-body caveats"><h2 id="caveats-heading">Caveats</h2><div id="caveat-list"></div></div></details>
 </div>
-<footer class="footer"><span id="generated"></span><div class="source-status"><span id="source-status" role="status" aria-live="polite"></span><button type="button" id="retry-data" hidden>Retry refresh</button></div></footer>
+<footer class="footer"><div class="source-status"><span id="source-status" role="status" aria-live="polite"></span><button type="button" id="retry-data" hidden>Retry refresh</button></div></footer>
 <p class="sr-only" id="interaction-status" role="status" aria-live="polite"></p>
 </main>
 <div class="tooltip" id="chart-tooltip" role="tooltip" hidden></div>

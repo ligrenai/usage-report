@@ -27,6 +27,13 @@ These write `prices.json`, `out/usage.json`, and `out/report.html`. Open the HTM
 in a browser with JavaScript enabled; no web server is needed. For a preview,
 open the included [example report](examples/report.html).
 
+The report opens with the collection period and freshness, four summary figures,
+and the latest locally observed weekly quota state for each account. Daily usage
+has account tabs; model mix ranks API-equivalent USD and expands keys below 1%.
+Compact weekly cycle rows and plan capacity follow. Daily and cycle tables,
+full-window model estimates, billing breakdown, pricing, and caveats are under
+collapsed Details sections. All displayed times use the viewer's browser zone.
+
 By default, daily data starts 14 days before today and cycles start 30 days
 before today, with today included. The two ranges are independent.
 
@@ -90,6 +97,16 @@ attributes token records in each observed interval by model and effort. It
 reports input, cached, output, uncached, and `billable_*` tokens per observed
 quota percentage point. A window is `partial` unless local samples cover
 0→100%. This is a local benchmark; usage on other machines is invisible.
+`collect.py` also stores the raw `capacity` windows in `out/usage.json`; the
+report's plan capacity table shows median tokens per 1% by account, window kind,
+model, and effort. A window qualifies only when it is complete (observed 0→100%)
+and one model-effort group accounts for at least 75% of its input tokens. Partial
+and mixed windows are excluded; the table shows the qualifying window count and
+the number of complete mixed windows excluded for each kind.
+`current` stores each account's latest locally observed weekly used percentage,
+reset time, last token record time, and number of report cycles. These values
+are independent of the daily date filter. Older usage JSON without these
+members still renders, with a short unavailable note in each section.
 
 ### Common CLI flags
 
