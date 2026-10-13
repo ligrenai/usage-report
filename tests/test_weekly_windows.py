@@ -379,9 +379,10 @@ global.matchMedia=()=>({addEventListener(){}});
     # REGRESSION: both equal-start rows survive, with one deterministic owner.
     def test_equal_start_boundary_belongs_to_greater_reset_once(self):
         with tempfile.TemporaryDirectory() as temp:
-            result = self.observed_report(Path(temp), [(0, 1783382400, 0, False),
-                (1, 1783382400, 10, False), (0, 1783389600, 0, False),
-                (1, 1783389600, 10, False)], (1,))
+            observations = [(minute, reset, used, False)
+                            for reset in (1783382400, 1783389600)
+                            for minute, used in enumerate((0, 25, 50, 75, 100))]
+            result = self.observed_report(Path(temp), observations, (1,))
             self.assertEqual([w['resets_at'] for w in result['weekly_windows']], [1783382400, 1783389600])
             self.assertEqual([w['quota_funded']['input'] for w in result['weekly_windows']], [0, 100])
             self.assertEqual(sum(w['quota_funded']['input'] + w['over_limit']['input']

@@ -285,6 +285,7 @@ def collect(args):
         share = collections.Counter()
         for k, v in c['by_model'].items():
             if not k.startswith('_'): share[v['model']] += v['input']
+        if not share: continue
         model, top = share.most_common(1)[0]
         if top / max(c['input'], 1) >= 0.75: fam[model].append(c)
     def window_stats(cs):
