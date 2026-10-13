@@ -76,6 +76,23 @@ class BriefTests(unittest.TestCase):
                                  '"one full weekly quota at API prices" '
                                  '(2026-10-01 .. 2026-10-01, UTC+0)')
 
+    def test_unordered_selection_header_uses_chronological_bounds_and_preserves_rows(self):
+        days = ('2026-10-03', '2026-10-01', '2026-10-02')
+        daily = {day: {'fixture': {
+            '_usage_pct': 10,
+            'sample-model': {'input': 100, 'cached': 20, 'output': 30, 'usd': 1},
+        }} for day in days}
+        for by in ('model', 'type'):
+            with self.subTest(by=by):
+                brief = self.run_brief(daily, by, False, ('--days', *days))
+                self.assertEqual(brief.splitlines()[0],
+                                 '# Data brief: daily billable tokens vs. '
+                                 '"one full weekly quota at API prices" '
+                                 '(2026-10-01 .. 2026-10-03, UTC+0)')
+                rows = [line.split('|')[1].strip() for line in brief.splitlines()
+                        if line.startswith('| 2026-')]
+                self.assertEqual(rows, ['2026-10-03', '2026-10-01', '2026-10-02'])
+
     def test_empty_model_table_has_seven_columns(self):
         brief = self.run_brief({}, 'model', False)
         table = [line for line in brief.splitlines() if line.startswith('|')]
