@@ -49,7 +49,8 @@ def main():
                      'line': usd / pct * 100 if pct >= a.min_pct else None, 'phase': phase.get(day, '')})
     keys = [k for k in keys if not k.startswith('codex-auto-review')] + [k for k in keys if k.startswith('codex-auto-review')]
     o = []
-    o.append(f"# Data brief: daily billable tokens vs. \"one full weekly quota at API prices\" ({days[0]} .. {days[-1]}, {tz})\n")
+    period = f'{days[0]} .. {days[-1]}' if days else 'no daily token records'
+    o.append(f"# Data brief: daily billable tokens vs. \"one full weekly quota at API prices\" ({period}, {tz})\n")
     o.append(f"Source: local Codex CLI rollout logs ({meta['provider']}), accounts {', '.join(meta['accounts'])}. Days are local calendar days ({tz}). "
              "Billable tokens = uncached input (read) + cache read + output (write, incl. reasoning); requests above "
              f"{meta['long_context_threshold']:,} input tokens ([1m]) are weighted by long price / standard price per token type. "
