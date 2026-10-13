@@ -225,6 +225,7 @@ def capacity(homes, prices):
     for account, home in homes.items():
         samples = defaultdict(lambda: defaultdict(list))
         exhaustion = {}
+        weekly_observations = defaultdict(list)
         def receive_quota(_account, time, limits):
             when = timestamp(time)
             if not when: return
@@ -235,7 +236,11 @@ def capacity(homes, prices):
                     minutes = int(value.get('window_minutes') or (300 if slot == 'primary' else 10080))
                     kind = 'weekly' if minutes >= 10000 else 'five_hour' if minutes == 300 else None
                     if kind:
-                        reset = int(value['resets_at']) // 600 * 600
+                        reset = int(value['resets_at'])
+                        if kind == 'five_hour':
+                            reset = reset // 600 * 600
+                        else:
+                            weekly_observations[reset].append(when)
                         reached = (value.get('rate_limit_reached_type') or value.get('rateLimitReachedType') or
                                    limits.get('rate_limit_reached_type') or limits.get('rateLimitReachedType'))
                         if kind == 'weekly' and (reached == 'rate_limit_reached' or
@@ -252,13 +257,20 @@ def capacity(homes, prices):
         windows = []
         for kind in ('five_hour', 'weekly'):
             ordered = []
-            for reset, group in samples[kind].items():
+            resets = weekly_observations if kind == 'weekly' else samples[kind]
+            for reset in resets:
+                group = samples[kind][reset]
                 group.sort()
-                ordered.append((group[0][0], group[-1][0], reset, group))
-            ordered.sort()
+                observed = weekly_observations[reset] if kind == 'weekly' else [item[0] for item in group]
+                ordered.append((min(observed), max(observed), reset, group))
+            if kind == 'weekly':
+                ordered.sort(key=lambda item: (item[0], item[2]))
+            else:
+                ordered.sort()
             for index, (start, end, reset, group) in enumerate(ordered):
                 next_start = ordered[index + 1][0] if index + 1 < len(ordered) else None
-                # The sampled interval is the only period attributable to this window.
+                if not group: continue
+                # Weekly ownership extends to the next first observation; five-hour stays sample-bound.
                 upper = min(end, next_start) if next_start else end
                 peak = max(item[1] for item in group)
                 consumed = peak - group[0][1]
@@ -267,6 +279,8 @@ def capacity(homes, prices):
                 high = (bisect_left(record_times, next_start)
                         if next_start is not None and next_start <= end
                         else bisect_right(record_times, upper))
+                if kind == 'weekly':
+                    high = bisect_left(record_times, next_start) if next_start is not None else len(timed_records)
                 cutoff = exhaustion.get(reset) if kind == 'weekly' else None
                 over_limit_records = 0
                 for when, record in timed_records[low:high]:

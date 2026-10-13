@@ -94,7 +94,8 @@ field for each `message.id`, then sums across unique API messages. The raw
 fields present in the transcript, compactions, and timestamp bounds are shown.
 
 `capacity` scans only `sessions/` for each labeled Codex home. It groups quota
-samples by `resets_at` rounded to ten-minute boundaries, separately for five-hour and weekly windows, then
+samples by exact `resets_at` for weekly windows and by ten-minute reset boundaries
+for five-hour windows, then
 attributes token records in each observed interval by model and effort. It
 reports input, cached, output, uncached, and `billable_*` tokens per observed
 quota percentage point. A window is `partial` unless local samples cover
@@ -140,7 +141,7 @@ those events, it uses deltas of `token_count.info.total_token_usage`.
 
 Quota samples come from `rate_limits.primary` or `rate_limits.secondary` when
 `window_minutes` identifies a weekly window (at least 10,000 minutes). Cycles
-are grouped per account by `resets_at`, rounded down to ten-minute boundaries.
+are grouped per account by exact `resets_at`.
 Daily quota consumption sums increases in each window's running maximum.
 
 Legacy `token_count` totals are cumulative snapshots. The first snapshot in a

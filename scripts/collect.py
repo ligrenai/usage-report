@@ -91,10 +91,10 @@ def collect(args):
                 balance = None
             reached = (value.get('rate_limit_reached_type') or value.get('rateLimitReachedType') or
                        limits.get('rate_limit_reached_type') or limits.get('rateLimitReachedType'))
-            quota_details[account].append((ts, int(value['resets_at']) // 600 * 600,
+            quota_details[account].append((ts, int(value['resets_at']),
                                            reached == 'rate_limit_reached', balance))
     recs, series = prov.scan(homes, quota_callback=receive_quota)
-    series = {acc: [(ts, used, int(resets) // 600 * 600, plan) for ts, used, resets, plan in s] for acc, s in series.items()}
+    series = {acc: [(ts, used, int(resets), plan) for ts, used, resets, plan in s] for acc, s in series.items()}
     plans = {acc: (collections.Counter(x[3] for x in s).most_common(1) or [('?', 0)])[0][0] for acc, s in series.items()}
     def price(model, cls):
         m = prices['models'].get(model) or prices['models'][prices['fallback_model']]
@@ -184,30 +184,37 @@ def collect(args):
         for ts, acc, model, i, c, o, size, tier, tier_source in records:
             add(by, model, 'long' if size > TH else 'short', i, c, o, tier)
         return dict(totals(by), by_model=by)
-    for acc, samples in series.items():
+    for acc in homes:
+        samples = series.get(acc, [])
         groups = collections.defaultdict(list)
         for sample in sorted(set(samples)): groups[sample[2]].append(sample)
-        ordered = sorted(groups.items())
         account_windows = []
         records = records_by_account[acc]; record_times = [row[0] for row in records]
         details = collections.defaultdict(list)
         for ts, reset, reached, balance in quota_details[acc]:
             details[reset].append((ts, reached, balance))
-        for gi, (reset, group) in enumerate(ordered):
-            nxt = ordered[gi + 1][1][0][0] if gi + 1 < len(ordered) else None
-            seg = [x for x in group if nxt is None or x[0] < nxt]
-            if not seg: continue
-            t0, t1 = seg[0][0], seg[-1][0]; d0 = parse_ts(t0) + tz; d1 = parse_ts(t1) + tz
-            detail = [x for x in details[reset] if t0 <= x[0] <= t1]
-            cutoffs = [x[0] for x in seg if x[1] >= 100] + [x[0] for x in detail if x[1]]
+        observations = {reset: sorted({x[0] for x in groups[reset]} | {x[0] for x in details[reset]})
+                        for reset in set(groups) | set(details)}
+        ordered = sorted(observations, key=lambda reset: (observations[reset][0], reset))
+        for gi, reset in enumerate(ordered):
+            group = groups[reset]
+            nxt = observations[ordered[gi + 1]][0] if gi + 1 < len(ordered) else None
+            seg = [x for x in group if nxt is None or x[0] < nxt] or group
+            t0, t1 = observations[reset][0], observations[reset][-1]
+            d0 = parse_ts(t0) + tz; d1 = parse_ts(t1) + tz
+            detail = [x for x in details[reset] if t0 <= x[0] <= t1 and (nxt is None or x[0] < nxt)]
+            cutoffs = ([x[0] for x in group if x[1] >= 100] +
+                       [ts for ts, reached, _ in details[reset] if reached])
             cutoff = min(cutoffs) if cutoffs else None
             if acc in acc_from and d0.strftime('%Y-%m-%d') < acc_from[acc]: continue
-            selected = records[bisect.bisect_left(record_times, t0):bisect.bisect_right(record_times, t1)]
+            high = bisect.bisect_left(record_times, nxt) if nxt is not None else len(records)
+            selected = records[bisect.bisect_left(record_times, t0):high]
             quota = funded_metrics([r for r in selected if cutoff is None or r[0] <= cutoff])
             over = funded_metrics([r for r in selected if cutoff is not None and r[0] > cutoff])
-            peak = max(x[1] for x in seg); peak_ts = next(x[0] for x in seg if x[1] == peak)
-            consumed = max(0, min(peak, 100) - min(seg[0][1], 100))
-            reasons = []
+            peak = max((x[1] for x in seg), default=None)
+            peak_ts = next((x[0] for x in seg if x[1] == peak), None)
+            consumed = max(0, min(peak, 100) - min(seg[0][1], 100)) if seg else None
+            reasons = [] if seg else ['no percentage samples']
             if len(group) < args.min_samples: reasons.append('below min_samples')
             if len(seg) < 5: reasons.append('fewer than 5 segment samples')
             if quota['input'] < args.min_tokens: reasons.append('below min_tokens')
@@ -220,13 +227,14 @@ def collect(args):
                 purchased_reason = 'conflicting credit balances at the same timestamp'
             elif balances[-1][1] > balances[0][1]: purchased_reason = 'balance increased; purchases obscure spending'
             else: purchased = balances[0][1] - balances[-1][1]
-            plan = collections.Counter(x[3] for x in seg).most_common(1)[0][0]
+            plan = (collections.Counter(x[3] for x in seg).most_common(1) or [('?', 0)])[0][0]
             window = {'account': acc, 'plan': plan, 'resets_at': reset,
                       'resets_at_utc': datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat(),
                       'resets_at_local': (datetime.datetime.fromtimestamp(reset, datetime.timezone.utc) + tz).strftime('%Y-%m-%d %H:%M'),
                       'first_sample_time': t0, 'last_sample_time': t1,
-                      'start_pct': seg[0][1], 'peak_pct': peak, 'end_pct': seg[-1][1],
-                      'consumed_pct': round(consumed, 4), 'complete': peak >= args.complete_pct,
+                      'start_pct': seg[0][1] if seg else None, 'peak_pct': peak, 'end_pct': seg[-1][1] if seg else None,
+                      'consumed_pct': round(consumed, 4) if consumed is not None else None,
+                      'complete': peak is not None and peak >= args.complete_pct,
                       'partial': bool(reasons), 'partial_reasons': reasons,
                       'quota_funded': quota, 'over_limit': over, 'exhaustion_at_utc': cutoff,
                       'purchased_credits_used': purchased, 'purchased_credits_reason': purchased_reason,
@@ -248,6 +256,7 @@ def collect(args):
             for field in ('usd', 'usd_standard', 'credits', 'api_usd_from_credits'):
                 cycle[field + '_per_pct'] = round(quota[field] / consumed, 2) if consumed else None
             cycles.append(cycle)
+        account_windows.sort(key=lambda window: window['resets_at'])
         weekly_windows.extend(account_windows[-getattr(args, 'windows', 5):])
     baseline = getattr(args, 'baseline_account', None) or next(iter(homes), None)
     if baseline is not None and baseline not in homes:

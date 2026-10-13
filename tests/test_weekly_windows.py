@@ -253,3 +253,148 @@ global.matchMedia = () => ({addEventListener() {}});
             self.assertEqual(table['note'], 'Baseline account: a. Per-1 % values use quota-funded usage only.')
             self.assertEqual(invalid, {'refused': True})
             self.assertEqual(legacy, {'hidden': True})
+
+
+    def observed_report(self, root, observations, token_times=(), windows=5):
+        home = root / 'synthetic'
+        rows = [turn('2026-07-01T00:00:00Z', 'gpt-5.6-sol')]
+        for observation in observations:
+            minute, reset, used, reached = observation[:4]
+            value = {'window_minutes': 10080, 'resets_at': reset}
+            if used is not None: value['used_percent'] = used
+            if reached: value['rate_limit_reached_type'] = 'rate_limit_reached'
+            if len(observation) > 4: value['credits'] = {'balance': observation[4]}
+            rows.append(count(f'2026-07-01T00:{minute:02}:00Z', {}, {},
+                              rate_limits={'secondary': value, 'plan_type': 'pro'}))
+        for minute in token_times:
+            rows.append(record(f'2026-07-01T00:{minute:02}:00Z', 100, 0, 10,
+                               response_id=f'token-{minute}'))
+        rows.sort(key=lambda row: row['timestamp'])
+        write_rollout(home, 'rollout-observed.jsonl', rows)
+        args = argparse.Namespace(provider='codex', prices=str(ROOT / 'prices.json'),
+                                  subscription_prices=str(ROOT / 'prices.subscription.json'),
+                                  tz=0, since='2026-07-01', until='2026-07-31', last_days=14,
+                                  cycle_days=None, home=[f'a={home}'], accounts_root=None, accounts=None,
+                                  account_from=None, min_samples=5, min_tokens=0,
+                                  complete_pct=95, era_split=None, redact_homes=True,
+                                  out=str(root / 'out'), windows=windows, baseline_account='a')
+        return collect(args)
+
+    # REGRESSION: exact weekly resets are distinct even inside one rounded bucket.
+    def test_resets_sixty_seconds_apart_remain_distinct(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result = self.observed_report(Path(temp), [(0, 1783382400, 0, False),
+                (1, 1783382400, 10, False), (2, 1783382460, 0, False),
+                (3, 1783382460, 10, False)], (1, 3))
+            self.assertEqual([w['resets_at'] for w in result['weekly_windows']], [1783382400, 1783382460])
+            self.assertEqual([w['resets_at'] for w in result['capacity']['a']], [1783382400, 1783382460])
+            self.assertEqual([w['quota_funded']['input'] for w in result['weekly_windows']], [100, 100])
+
+    # REGRESSION: attribution order and last-N reset order are independent.
+    def test_reverse_reset_order_preserves_windows_and_last_n(self):
+        observations = [(0, 1783468800, 0, False), (1, 1783468800, 10, False),
+                        (2, 1783382400, 0, False), (3, 1783382400, 10, False)]
+        with tempfile.TemporaryDirectory() as temp:
+            result = self.observed_report(Path(temp) / 'all', observations, (1, 3, 4))
+            self.assertEqual([w['resets_at'] for w in result['weekly_windows']], [1783382400, 1783468800])
+            self.assertEqual([w['quota_funded']['input'] for w in result['weekly_windows']], [200, 100])
+            self.assertEqual([w['by_model_effort'][0]['input'] for w in result['capacity']['a']], [200, 100])
+            latest = self.observed_report(Path(temp) / 'latest', observations, (1, 3), windows=1)
+            self.assertEqual([w['resets_at'] for w in latest['weekly_windows']], [1783468800])
+
+    # REGRESSION: a reached flag before percentage samples is cutoff evidence.
+    def test_flag_before_percentages_excludes_later_quota_tokens(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result = self.observed_report(Path(temp), [(0, 1783382400, None, True),
+                (1, 1783382400, 80, False), (2, 1783382400, 90, False)], (2,))
+            window = result['weekly_windows'][0]
+            self.assertEqual(window['exhaustion_at_utc'], '2026-07-01T00:00:00Z')
+            self.assertEqual(window['quota_funded']['input'], 0)
+            self.assertEqual(window['over_limit']['input'], 100)
+            capacity = result['capacity']['a'][0]
+            self.assertEqual(capacity['exhaustion_at_utc'], '2026-07-01T00:00:00Z')
+            self.assertEqual(capacity['by_model_effort'], [])
+            self.assertEqual(capacity['over_limit_records'], 1)
+
+    # REGRESSION: flag-only windows are listed and the null cell has a reason.
+    def test_flag_only_window_lists_null_percentages_and_renders_reason(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result = self.observed_report(Path(temp), [(0, 1783382400, None, True)])
+            self.assertEqual(len(result['weekly_windows']), 1)
+            window = result['weekly_windows'][0]
+            self.assertEqual([window[k] for k in ('start_pct', 'peak_pct', 'end_pct', 'consumed_pct')],
+                             [None, None, None, None])
+            self.assertEqual((window['partial'], window['complete']), (True, False))
+            self.assertIn('no percentage samples', window['partial_reasons'])
+            self.assertEqual(result['capacity']['a'], [])
+            definitions = render.render(result).split('<script>')[1].split('  let embedded;')[0]
+            driver = r"""
+const fixture = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+class Node {
+  constructor() { this.children=[]; this.textContent=''; this.attrs={}; }
+  setAttribute(k,v) { this.attrs[k]=v; }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children=nodes; }
+  addEventListener() {}
+}
+const nodes=new Map();
+global.document={getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Node());return nodes.get(id);},
+  createElement:()=>new Node(),addEventListener(){}};
+nodes.set('report-config',{textContent:'{}'});
+global.matchMedia=()=>({addEventListener(){}});
+"""
+            probe = r"""
+ data=validate(fixture); renderWeeklyWindows();
+ const row=$('weekly-windows-table').children[0].children[0].children[2].children[0];
+ console.log(JSON.stringify({text:row.children[3].textContent,title:row.children[3].attrs.title}));
+ for(const change of [w=>w.partial=false,w=>w.complete=true,w=>w.partial_reasons=[],w=>w.end_pct=0]) {
+   const invalid=JSON.parse(JSON.stringify(fixture)); change(invalid.weekly_windows[0]);
+   let refused=false;try{validate(invalid);}catch(error){refused=true;}
+   console.log(JSON.stringify(refused));
+ }
+})();
+"""
+            script = Path(temp) / 'null-cell.js'
+            script.write_text(driver + definitions + probe)
+            output = subprocess.run(['node', str(script)], input=json.dumps(result), text=True,
+                                    capture_output=True, timeout=15)
+            self.assertEqual(output.returncode, 0, output.stderr)
+            self.assertEqual([json.loads(line) for line in output.stdout.splitlines()],
+                             [{'text': '—', 'title': 'no percentage samples'}, True, True, True, True])
+            balance_only = self.observed_report(Path(temp) / 'balance',
+                [(0, 1783382400, None, False, 100)])
+            self.assertEqual(len(balance_only['weekly_windows']), 1)
+            self.assertEqual(balance_only['weekly_windows'][0]['start_pct'], None)
+            self.assertEqual(balance_only['weekly_windows'][0]['partial'], True)
+            self.assertEqual(balance_only['capacity']['a'], [])
+            delimiter = self.observed_report(Path(temp) / 'delimiter',
+                [(0, 1783382400, 0, False), (1, 1783389600, None, True),
+                 (3, 1783382400, 10, False)], (2,))
+            self.assertEqual([w['resets_at'] for w in delimiter['weekly_windows']], [1783382400, 1783389600])
+            self.assertEqual([w['quota_funded']['input'] for w in delimiter['weekly_windows']], [0, 0])
+            self.assertEqual([w['over_limit']['input'] for w in delimiter['weekly_windows']], [0, 100])
+            self.assertEqual([w['resets_at'] for w in delimiter['capacity']['a']], [1783382400])
+            self.assertEqual(delimiter['capacity']['a'][0]['by_model_effort'], [])
+
+    # REGRESSION: both equal-start rows survive, with one deterministic owner.
+    def test_equal_start_boundary_belongs_to_greater_reset_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result = self.observed_report(Path(temp), [(0, 1783382400, 0, False),
+                (1, 1783382400, 10, False), (0, 1783389600, 0, False),
+                (1, 1783389600, 10, False)], (1,))
+            self.assertEqual([w['resets_at'] for w in result['weekly_windows']], [1783382400, 1783389600])
+            self.assertEqual([w['quota_funded']['input'] for w in result['weekly_windows']], [0, 100])
+            self.assertEqual(sum(w['quota_funded']['input'] + w['over_limit']['input']
+                                 for w in result['weekly_windows']), 100)
+            self.assertEqual(result['capacity']['a'][0]['by_model_effort'], [])
+            self.assertEqual(result['capacity']['a'][1]['by_model_effort'][0]['input'], 100)
+
+    # PRESERVATION: ordinary two-hour-separated reset identities already survive.
+    def test_resets_two_hours_apart_remain_distinct(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result = self.observed_report(Path(temp), [(0, 1783382400, 0, False),
+                (1, 1783382400, 10, False), (2, 1783389600, 0, False),
+                (3, 1783389600, 10, False)], (1, 3))
+            self.assertEqual([w['resets_at'] for w in result['weekly_windows']], [1783382400, 1783389600])
+            self.assertEqual([w['resets_at'] for w in result['capacity']['a']], [1783382400, 1783389600])
+            self.assertEqual([w['quota_funded']['input'] for w in result['weekly_windows']], [100, 100])

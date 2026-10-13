@@ -357,7 +357,11 @@ JAVASCRIPT = r"""
             object(c.ratios_to_baseline) && (c.ratios_to_baseline.usd == null || finite(c.ratios_to_baseline.usd))))) ||
         !data.weekly_windows.every(w => object(w) && typeof w.account === 'string' && typeof w.plan === 'string' &&
           finite(w.resets_at) && typeof w.resets_at_utc === 'string' &&
-          /(?:Z|[+-]\d{2}:\d{2})$/.test(w.resets_at_utc) && Number.isFinite(Date.parse(w.resets_at_utc)) && finite(w.start_pct) && finite(w.peak_pct) &&
+          /(?:Z|[+-]\d{2}:\d{2})$/.test(w.resets_at_utc) && Number.isFinite(Date.parse(w.resets_at_utc)) &&
+          ([w.start_pct, w.peak_pct, w.end_pct, w.consumed_pct].every(finite) ||
+            ([w.start_pct, w.peak_pct, w.end_pct, w.consumed_pct].every(v => v === null) &&
+              w.partial === true && w.complete === false && Array.isArray(w.partial_reasons) &&
+              w.partial_reasons.includes('no percentage samples'))) &&
           object(w.quota_funded) && object(w.over_limit) && object(w.per_1_percent) &&
           [w.quota_funded, w.over_limit].every(v => finite(v.input) && finite(v.usd)) &&
           (w.per_1_percent.usd == null || finite(w.per_1_percent.usd)) &&
@@ -1121,7 +1125,8 @@ JAVASCRIPT = r"""
       const row = el('tr'), purchased = td(window.purchased_credits_used == null ? '—' : number(window.purchased_credits_used));
       if (window.purchased_credits_used == null) purchased.setAttribute('title', window.purchased_credits_reason || 'Credit balance evidence unavailable');
       row.append(th(window.account, {scope: 'row'}), td(window.plan), td(localTime(window.resets_at_utc)),
-        td(pct(window.start_pct) + ' → ' + pct(window.peak_pct)), tokenNode(window.quota_funded.input, '', 'td'),
+        el('td', window.start_pct == null ? {title: 'no percentage samples'} : {},
+          window.start_pct == null ? '—' : pct(window.start_pct) + ' → ' + pct(window.peak_pct)), tokenNode(window.quota_funded.input, '', 'td'),
         td(money(window.quota_funded.usd)), td(window.per_1_percent.usd == null ? '—' : money(window.per_1_percent.usd)),
         td(ratio == null ? '—' : number(ratio)), tokenNode(window.over_limit.input, '', 'td'),
         td(money(window.over_limit.usd)), purchased, td(window.partial_reasons.join(', ')));
