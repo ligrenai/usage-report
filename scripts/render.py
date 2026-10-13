@@ -350,6 +350,22 @@ JAVASCRIPT = r"""
         !data.cycles.every(c => utc(c.start_utc) && utc(c.end_utc) && utc(c.peak_at_utc))) {
       throw new Error('UTC hourly buckets and cycle timestamps are required; regenerate usage JSON');
     }
+    if (data.weekly_windows != null && (!Array.isArray(data.weekly_windows) ||
+        !Number.isInteger(data.meta.windows) || data.meta.windows < 1 || typeof data.meta.baseline_account !== 'string' ||
+        (data.account_comparison != null && (!Array.isArray(data.account_comparison) ||
+          !data.account_comparison.every(c => object(c) && typeof c.account === 'string' && finite(c.resets_at) &&
+            object(c.ratios_to_baseline) && (c.ratios_to_baseline.usd == null || finite(c.ratios_to_baseline.usd))))) ||
+        !data.weekly_windows.every(w => object(w) && typeof w.account === 'string' && typeof w.plan === 'string' &&
+          finite(w.resets_at) && typeof w.resets_at_utc === 'string' &&
+          /(?:Z|[+-]\d{2}:\d{2})$/.test(w.resets_at_utc) && Number.isFinite(Date.parse(w.resets_at_utc)) && finite(w.start_pct) && finite(w.peak_pct) &&
+          object(w.quota_funded) && object(w.over_limit) && object(w.per_1_percent) &&
+          [w.quota_funded, w.over_limit].every(v => finite(v.input) && finite(v.usd)) &&
+          (w.per_1_percent.usd == null || finite(w.per_1_percent.usd)) &&
+          (w.purchased_credits_used == null || finite(w.purchased_credits_used)) &&
+          (w.purchased_credits_reason == null || typeof w.purchased_credits_reason === 'string') &&
+          Array.isArray(w.partial_reasons) && w.partial_reasons.every(v => typeof v === 'string')))) {
+      throw new Error('Weekly window comparison data is invalid; regenerate usage JSON and reload the report');
+    }
     // The optional social-post summary is deliberately ignored, including validation.
     const groups = data.summary?.per_model_full_window;
     if (groups != null && (!object(groups) || Object.values(groups).some(v => !object(v) ||
@@ -1081,6 +1097,39 @@ JAVASCRIPT = r"""
     table.append(head, body, foot); replace('cycle-table', wrapTable(table, 'Quota cycle details'));
   }
 
+  function renderWeeklyWindows() {
+    const panel = $('weekly-windows');
+    panel.hidden = data.weekly_windows == null;
+    if (panel.hidden) return;
+    $('weekly-windows-heading').textContent = 'Weekly windows (last ' + data.meta.windows + ')';
+    const baseline = data.meta.baseline_account;
+    $('weekly-windows-note').textContent = 'Baseline account: ' + baseline + '. Per-1 % values use quota-funded usage only.';
+    if (!data.weekly_windows.length) {
+      replace('weekly-windows-table', el('p', {class: 'empty'}, 'No weekly windows to display.')); return;
+    }
+    const comparisons = new Map((data.account_comparison || []).map(c => [JSON.stringify([c.account, c.resets_at]), c]));
+    const table = el('table'), head = el('thead'), header = el('tr'), body = el('tbody');
+    table.append(el('caption', {}, 'Weekly windows · K/M/B tokens (raw counts on hover)'));
+    ['Account', 'Plan', 'Reset (local)', 'Used % (start→peak)', 'Quota-funded input tokens',
+      'Quota-funded USD', 'USD per 1 %', 'Ratio to baseline (per 1 %)', 'Over-limit input tokens',
+      'Over-limit USD', 'Purchased credits used', 'Partial'].forEach(label => header.append(th(label)));
+    head.append(header);
+    const windows = [...data.weekly_windows].sort((a, b) => a.account.localeCompare(b.account) || b.resets_at - a.resets_at);
+    for (const window of windows) {
+      const comparison = comparisons.get(JSON.stringify([window.account, window.resets_at]));
+      const ratio = comparison?.ratios_to_baseline?.usd;
+      const row = el('tr'), purchased = td(window.purchased_credits_used == null ? '—' : number(window.purchased_credits_used));
+      if (window.purchased_credits_used == null) purchased.setAttribute('title', window.purchased_credits_reason || 'Credit balance evidence unavailable');
+      row.append(th(window.account, {scope: 'row'}), td(window.plan), td(localTime(window.resets_at_utc)),
+        td(pct(window.start_pct) + ' → ' + pct(window.peak_pct)), tokenNode(window.quota_funded.input, '', 'td'),
+        td(money(window.quota_funded.usd)), td(window.per_1_percent.usd == null ? '—' : money(window.per_1_percent.usd)),
+        td(ratio == null ? '—' : number(ratio)), tokenNode(window.over_limit.input, '', 'td'),
+        td(money(window.over_limit.usd)), purchased, td(window.partial_reasons.join(', ')));
+      body.append(row);
+    }
+    table.append(head, body); replace('weekly-windows-table', wrapTable(table, 'Weekly windows'));
+  }
+
   function priceFor(key) {
     const contexts = data.meta.prices?.[family(key)], context = isLong(key) ? 'long' : 'short';
     const populated = rates => rates && Object.keys(rates).length > 0;
@@ -1160,7 +1209,7 @@ JAVASCRIPT = r"""
     const generatedAt = data.meta.generated_utc ||
       (data.meta.generated ? data.meta.generated.replace(' ', 'T') + legacyZone : null);
     $('generated').textContent = 'Snapshot collected ' + localTime(generatedAt);
-    renderFullWindows(); renderSummary(); renderTabs(); renderDaily(); renderDailyTable(); renderCycles(); renderCapacity(); renderPrices(); renderCaveats();
+    renderFullWindows(); renderSummary(); renderTabs(); renderDaily(); renderDailyTable(); renderCycles(); renderWeeklyWindows(); renderCapacity(); renderPrices(); renderCaveats();
   }
 
   let embedded;
@@ -1260,6 +1309,7 @@ def render(data, title='Codex usage · API value and subscription credits', them
 </div>
 <section class="panel" aria-labelledby="mix-heading"><div class="section-head"><div><h2 id="mix-heading">Model mix</h2><p class="sub">Ranked by API-equivalent USD · model keys below 1% are grouped below</p></div><span class="micro" id="grand-total"></span></div><div class="model-mix" id="model-mix"></div><details class="mix-other" id="mix-other" hidden><summary id="mix-other-summary"></summary><div id="mix-other-rows"></div></details></section>
 <section class="cycle-section" aria-labelledby="cycle-heading"><h2 id="cycle-heading">Weekly quota cycles</h2><p class="sub" id="cycle-range"></p><p class="sub">Badges show quota percentage points consumed; ✓ marks a complete cycle. Focus or tap a row for details. Bar length shows API-equivalent USD.</p><div class="cycle-groups" id="cycle-groups"></div></section>
+<section class="panel" id="weekly-windows" hidden aria-labelledby="weekly-windows-heading"><h2 id="weekly-windows-heading">Weekly windows</h2><div id="weekly-windows-table"></div><p class="sub" id="weekly-windows-note"></p></section>
 <section class="panel" aria-labelledby="capacity-heading"><h2 id="capacity-heading">Plan capacity</h2><p class="sub" id="capacity-note"></p><div class="tabs capacity-tabs" role="tablist" aria-label="Choose capacity window" id="capacity-tabs"></div><div id="capacity-panel" role="tabpanel" tabindex="0"></div><p class="sub capacity-mixed" id="capacity-mixed"></p></section>
 <div class="details-area">
   <h2>Details</h2>

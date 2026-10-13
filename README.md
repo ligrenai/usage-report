@@ -31,12 +31,13 @@ Regenerate its [sample data](examples/usage.sample.json) with `python3 examples/
 The report opens with the collection period and freshness, four summary figures,
 and the latest locally observed weekly quota state for each account. Daily usage
 has account tabs; model mix ranks API-equivalent USD and expands keys below 1%.
-Compact weekly cycle rows and plan capacity follow. Daily and cycle tables,
+Compact weekly cycle rows, last-N weekly comparisons and plan capacity follow. Daily and cycle tables,
 full-window model estimates, billing breakdown, pricing, and caveats are under
 collapsed Details sections. All displayed times use the viewer's browser zone.
 
-By default, daily data starts 14 days before today and cycles start 30 days
-before today, with today included. The two ranges are independent.
+By default, daily data starts 14 days before today, with today included. Cycle
+statistics and plan capacity cover all collected data. Weekly comparisons show
+the latest five resets per account independently of those date ranges.
 
 ### Multiple accounts
 
@@ -118,7 +119,8 @@ members still renders, with a short unavailable note in each section.
 | --- | --- | --- |
 | `collect.py` | `--home`, `--accounts-root`, `--accounts` | Select one or more account homes. |
 | `collect.py` | `--since`, `--until` | Set inclusive date boundaries. Cycles keep their full observed intervals. |
-| `collect.py` | `--last-days`, `--cycle-days` | Set daily/cycle lookback when `--since` is absent; defaults: 14/30. |
+| `collect.py` | `--windows`, `--baseline-account` | Last N observed weekly windows per account (default 5); ratio baseline defaults to the first selected account. |
+| `collect.py` | `--last-days`, `--cycle-days` | Set daily/cycle lookback when `--since` is absent; daily defaults to 14 days; cycles default to all collected data. |
 | `collect.py` | `--account-from` | Set an account's start date with `LABEL=YYYY-MM-DD`; see limitations below. |
 | `collect.py` | `--tz` | Set the daily bucket UTC offset; default: 0. |
 | `collect.py` | `--prices`, `--out`, `--redact-homes` | Select price JSON, output directory, and home-path redaction. |
@@ -192,7 +194,7 @@ Standard and remain visible in the `unknown` breakdown.
   type by its long/short price ratio, so social-chart bars follow the pricing rule.
 - `credits_standard` prices all tokens at the published subscription Standard rate;
   `credits` applies the observed Fast multiplier; `credits_fast` isolates the
-  actual Fast/priority credit consumption; and `api_usd_from_credits` maps those
+  estimated Fast/priority credit consumption; and `api_usd_from_credits` maps those
   credits to the model-specific current API Standard reference rates in
   `meta.api_reference_prices`.
 
@@ -235,16 +237,18 @@ fetching. Without `--data-url`, the report makes no network requests.
 
 ## Output schema
 
-`out/usage.json` has seven top-level sections. Selected field names:
+`out/usage.json` includes the following sections. Selected field names:
 
 | Section | Fields / nesting |
 | --- | --- |
-| `meta` | `provider`, `generated`, `generated_utc` (UTC snapshot timestamp), `accounts`, `homes`, `plans`, `since`, `until`, `cycle_since`, `account_from`, `tz_offset_hours`, `long_context_threshold`, `prices`, `prices_source`, `prices_fetched_at`, `subscription_prices`, `subscription_prices_source`, `credits_per_api_usd`, `service_tier_counts`, `service_tier_source_counts`, `complete_pct`, `notes` |
+| `meta` | `provider`, `generated`, `generated_utc` (UTC snapshot timestamp), `accounts`, `homes`, `plans`, `since`, `until`, `cycle_since` (null for all data), `windows`, `baseline_account`, `account_from`, `tz_offset_hours`, `long_context_threshold`, `prices`, `prices_source`, `prices_fetched_at`, `subscription_prices`, `subscription_prices_source`, `credits_per_api_usd`, `service_tier_counts`, `service_tier_source_counts`, `complete_pct`, `notes` |
 | `daily` | date → account → model key; account-level `_usage_pct` |
 | `hourly` | UTC hour → account → model key; account-level `_usage_pct` |
 | `cycles` | `account`, `plan`, `start`, `end`, `start_utc`, `end_utc`, `peak_at`, `peak_at_utc`, `resets_at_utc`, `hours`, `start_pct`, `peak_pct`, `end_pct`, `consumed_pct`, `complete`, `input`, `output`, `usd`, `usd_per_pct`, `usd_standard`, `usd_standard_per_pct`, `credits`, `credits_per_pct`, `credits_standard`, `credits_fast`, `api_usd_from_credits`, `api_usd_from_credits_per_pct`, `by_model` |
 | `summary` | `per_model_full_window`, `per_era_full_window`, `method` |
 | `current` | account → `weekly_used_percent`, `weekly_resets_at_utc`, `last_record_utc`, `latest_quota_sample_utc`, `cycles_in_period` |
+| `weekly_windows` | Last N reset windows per account, with quota-funded and over-limit metrics, partial reasons and payload credit evidence. |
+| `account_comparison` | Per-1% metrics and baseline ratios matched by recency rank. |
 | `capacity` | account → observed five-hour/weekly windows with `kind`, `first_sample_time`, `last_sample_time`, `partial`, `consumed_percent`, `by_model_effort` and per-1% tokens. Windows starting before that account's `meta.account_from` date in the collector's `tz_offset_hours` zone are excluded. |
 
 Model buckets in `daily`, `hourly`, and `cycles[].by_model` share:
@@ -295,8 +299,8 @@ references. The skill describes the collection, reporting, and chart handoff wor
   daily range. Sparse or low-token cycles are filtered by the cycle thresholds.
 - `input` includes cached tokens; `output` includes reasoning tokens. Cache writes
   are not counted because rollout files provide no counter.
-- Plan tier is recorded in JSON but hidden in the report because logged `plan_type`
-  values were observed to disagree with the actual subscription tier.
+- Plan tier in the weekly comparison table is the logged `plan_type`, which can
+  disagree with the actual subscription tier; verify it against account records.
 - Service tier is not available on every historical request. Unknown records are
   shown and conservatively priced at Standard; Fast totals are therefore a lower
   bound for periods with missing tier evidence.
@@ -306,6 +310,40 @@ references. The skill describes the collection, reporting, and chart handoff wor
   filter daily/hourly quota samples. Quota percentages can therefore include earlier usage.
 - Daily quota percentages sum across accounts and resets, so they can exceed 100%.
   The brief's extrapolated line is an estimate based on each selected day's usage.
+
+### Weekly window accounting
+
+`weekly_windows` lists the last `--windows N` windows by reset time for each
+account, independent of `--since`, `--until` and `--cycle-days`; the explicit
+account start-date filter still applies. Sparse windows
+remain visible with `partial: true` and `partial_reasons`. `complete` retains the
+configured peak threshold; it does not prove full local coverage.
+
+Records through the first sample reporting 100% weekly usage or
+`rate_limit_reached` are `quota_funded`; later records in the observed interval
+are `over_limit`. Per-1% and full-window estimates use quota-funded records.
+A zero observed percentage increase yields null per-1% values.
+`credits`, `credits_standard`, and `credits_fast` are price-table estimates,
+not purchased credits. `purchased_credits_used` is the decrease between the
+first and last credit balance observations at or after the cutoff; it is null
+with a reason when evidence is missing or the balance increases. Purchases
+during an interval can obscure spending. These are sampled boundaries, not
+provider billing attribution. Missing exhaustion evidence can leave over-limit
+usage unrecognized.
+
+`account_comparison` matches accounts by recency rank (latest with latest),
+retaining each reset timestamp and plan; dates and workloads may differ.
+Input and output tokens and USD per 1% are compared with `--baseline-account`;
+a missing or zero baseline yields null ratios with a reason.
+The effort-based `capacity` view retains weekly windows but excludes token
+records after their observed exhaustion cutoff, with `exhaustion_at_utc` and
+`over_limit_records` recording the boundary and excluded record count. Five-hour
+windows are unchanged. Missing flags or 100% samples can hide an over-limit stretch.
+Cycle statistics, summaries and capacity use all collected data by default;
+`--cycle-days N` or `--since`/`--until` narrows those statistics. Daily and hourly
+charts keep the 14-day default. Daily `_usage_pct` retains the `--min-samples`
+threshold for each reset window. The weekly table uses quota-funded USD per 1%
+and matches the baseline by recency rank.
 
 ## Providers
 

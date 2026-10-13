@@ -224,18 +224,25 @@ def capacity(homes, prices):
     result = {}
     for account, home in homes.items():
         samples = defaultdict(lambda: defaultdict(list))
+        exhaustion = {}
         def receive_quota(_account, time, limits):
             when = timestamp(time)
             if not when: return
             for slot in ('primary', 'secondary'):
                 value = limits.get(slot) or {}
-                if value.get('used_percent') is None or value.get('resets_at') is None: continue
+                if value.get('resets_at') is None: continue
                 try:
                     minutes = int(value.get('window_minutes') or (300 if slot == 'primary' else 10080))
                     kind = 'weekly' if minutes >= 10000 else 'five_hour' if minutes == 300 else None
                     if kind:
                         reset = int(value['resets_at']) // 600 * 600
-                        samples[kind][reset].append((when, float(value['used_percent']), reset, minutes))
+                        reached = (value.get('rate_limit_reached_type') or value.get('rateLimitReachedType') or
+                                   limits.get('rate_limit_reached_type') or limits.get('rateLimitReachedType'))
+                        if kind == 'weekly' and (reached == 'rate_limit_reached' or
+                                                 (value.get('used_percent') is not None and float(value['used_percent']) >= 100)):
+                            exhaustion[reset] = min(exhaustion.get(reset, when), when)
+                        if value.get('used_percent') is not None:
+                            samples[kind][reset].append((when, float(value['used_percent']), reset, minutes))
                 except (TypeError, ValueError):
                     continue
         records, _ = provider.scan({account: home}, include_effort=True,
@@ -260,7 +267,12 @@ def capacity(homes, prices):
                 high = (bisect_left(record_times, next_start)
                         if next_start is not None and next_start <= end
                         else bisect_right(record_times, upper))
-                for _, record in timed_records[low:high]:
+                cutoff = exhaustion.get(reset) if kind == 'weekly' else None
+                over_limit_records = 0
+                for when, record in timed_records[low:high]:
+                    if cutoff is not None and when > cutoff:
+                        over_limit_records += 1
+                        continue
                     key = (record[2], record[9])
                     bucket = by[key]; bucket['samples'] += 1
                     for field, value in billable(record, prices).items(): bucket[field] += value
@@ -276,6 +288,8 @@ def capacity(homes, prices):
                                 'consumed_percent': round(consumed, 4),
                                 'partial': group[0][1] > 0 or peak < 100,
                                 'by_model_effort': groups})
+                if kind == 'weekly':
+                    windows[-1].update(exhaustion_at_utc=stamp(cutoff), over_limit_records=over_limit_records)
         result[account] = sorted(windows, key=lambda w: (w['resets_at'], w['kind']))
     return result
 

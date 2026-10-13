@@ -2,12 +2,13 @@
 """Collect provider token usage and publish API plus subscription billing views -> out/usage.json
 
   daily  : per local day, per account, per model, short/long context split, API-equivalent USD and credits
-  cycles : per account quota cycles (one weekly used_percent window each), same splits + USD/credits per 1 %
+  cycles : eligible weekly windows, quota-funded tokens + USD/estimated credits per 1 %
+  weekly_windows : last N observed windows per account, including sparse and over-limit usage
 
-Time range: --since/--until, else daily = --last-days (default 14) and quota cycles = --cycle-days (default 30), ending today. Accounts: none given = the
+Time range: --since/--until, else daily = --last-days (default 14) and quota cycles = all data unless --cycle-days is supplied, ending today. Accounts: none given = the
 provider's single default home (codex: $CODEX_HOME or ~/.codex); --home label=path ... for several.
 """
-import argparse, collections, datetime, json, os, sys
+import argparse, bisect, collections, datetime, json, math, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from providers import PROVIDERS
 
@@ -69,11 +70,30 @@ def collect(args):
     today = (datetime.datetime.utcnow() + tz).date()
     since = args.since or (today - datetime.timedelta(days=args.last_days)).isoformat()
     until = args.until or today.isoformat()
-    cycle_since = args.since or (today - datetime.timedelta(days=args.cycle_days)).isoformat()
+    cycle_since = args.since or ((today - datetime.timedelta(days=args.cycle_days)).isoformat() if args.cycle_days is not None else None)
+    cycle_until = args.until
     if args.home: homes = prov.parse_homes(args.home)
     elif args.accounts_root: homes = prov.expand_root(args.accounts_root, args.accounts)
     else: homes = prov.default_homes(args)
-    recs, series = prov.scan(homes)
+    quota_details = collections.defaultdict(list)
+    def receive_quota(account, ts, limits):
+        for slot in ('primary', 'secondary'):
+            value = limits.get(slot) or {}
+            if (value.get('window_minutes') or 0) < 10000 or not value.get('resets_at'):
+                continue
+            credits = value.get('credits') or limits.get('credits') or {}
+            balance = credits.get('balance')
+            try:
+                balance = float(balance) if balance is not None else None
+                if balance is not None and (not math.isfinite(balance) or balance < 0):
+                    balance = None
+            except (TypeError, ValueError):
+                balance = None
+            reached = (value.get('rate_limit_reached_type') or value.get('rateLimitReachedType') or
+                       limits.get('rate_limit_reached_type') or limits.get('rateLimitReachedType'))
+            quota_details[account].append((ts, int(value['resets_at']) // 600 * 600,
+                                           reached == 'rate_limit_reached', balance))
+    recs, series = prov.scan(homes, quota_callback=receive_quota)
     series = {acc: [(ts, used, int(resets) // 600 * 600, plan) for ts, used, resets, plan in s] for acc, s in series.items()}
     plans = {acc: (collections.Counter(x[3] for x in s).most_common(1) or [('?', 0)])[0][0] for acc, s in series.items()}
     def price(model, cls):
@@ -148,41 +168,108 @@ def collect(args):
         for acc in daily[d]: daily[d][acc]['_usage_pct'] = round(daily_pct[d].get(acc, 0.0), 1)
     for h in set(hourly) | set(hourly_pct):
         for acc in set(hourly[h]) | set(hourly_pct[h]): hourly[h].setdefault(acc, {})['_usage_pct'] = round(hourly_pct[h].get(acc, 0.0), 1)
-    cycles = []
-    for acc, s in series.items():
-        s = sorted(set(s)); groups = collections.defaultdict(list)
-        for x in s: groups[x[2]].append(x)
-        gl = sorted([sorted(g) for g in groups.values() if len(g) >= args.min_samples], key=lambda g: g[0][0])
-        for gi, g in enumerate(gl):
-            nxt = gl[gi + 1][0][0] if gi + 1 < len(gl) else None
-            seg = [x for x in g if nxt is None or x[0] < nxt]
-            if len(seg) < 5: continue
+    if getattr(args, 'windows', 5) < 1:
+        raise ValueError('windows must be positive')
+    cycles = []; weekly_windows = []
+    records_by_account = collections.defaultdict(list)
+    for record in recs:
+        records_by_account[record[1]].append(record)
+    for records in records_by_account.values():
+        records.sort(key=lambda row: row[0])
+    def totals(by):
+        values = [v for k, v in by.items() if not k.startswith('_')]
+        return {field: sum(v[field] for v in values) for field in empty_metrics()}
+    def funded_metrics(records):
+        by = {}
+        for ts, acc, model, i, c, o, size, tier, tier_source in records:
+            add(by, model, 'long' if size > TH else 'short', i, c, o, tier)
+        return dict(totals(by), by_model=by)
+    for acc, samples in series.items():
+        groups = collections.defaultdict(list)
+        for sample in sorted(set(samples)): groups[sample[2]].append(sample)
+        ordered = sorted(groups.items())
+        account_windows = []
+        records = records_by_account[acc]; record_times = [row[0] for row in records]
+        details = collections.defaultdict(list)
+        for ts, reset, reached, balance in quota_details[acc]:
+            details[reset].append((ts, reached, balance))
+        for gi, (reset, group) in enumerate(ordered):
+            nxt = ordered[gi + 1][1][0][0] if gi + 1 < len(ordered) else None
+            seg = [x for x in group if nxt is None or x[0] < nxt]
+            if not seg: continue
             t0, t1 = seg[0][0], seg[-1][0]; d0 = parse_ts(t0) + tz; d1 = parse_ts(t1) + tz
-            if d1.strftime('%Y-%m-%d') < cycle_since or d0.strftime('%Y-%m-%d') > until: continue
+            detail = [x for x in details[reset] if t0 <= x[0] <= t1]
+            cutoffs = [x[0] for x in seg if x[1] >= 100] + [x[0] for x in detail if x[1]]
+            cutoff = min(cutoffs) if cutoffs else None
             if acc in acc_from and d0.strftime('%Y-%m-%d') < acc_from[acc]: continue
+            selected = records[bisect.bisect_left(record_times, t0):bisect.bisect_right(record_times, t1)]
+            quota = funded_metrics([r for r in selected if cutoff is None or r[0] <= cutoff])
+            over = funded_metrics([r for r in selected if cutoff is not None and r[0] > cutoff])
             peak = max(x[1] for x in seg); peak_ts = next(x[0] for x in seg if x[1] == peak)
-            by = {}
-            for ts, a, model, i, c, o, size, tier, tier_source in recs:
-                if a == acc and t0 <= ts <= t1: add(by, model, 'long' if size > TH else 'short', i, c, o, tier)
-            model_values = [v for k, v in by.items() if not k.startswith('_')]
-            tin = sum(v['input'] for v in model_values)
-            if tin < args.min_tokens: continue
-            tout = sum(v['output'] for v in model_values); usd = sum(v['usd'] for v in model_values); usd_std = sum(v['usd_standard'] for v in model_values)
-            credits = sum(v['credits'] for v in model_values); credits_std = sum(v['credits_standard'] for v in model_values); credits_fast = sum(v['credits_fast'] for v in model_values)
-            credit_usd = sum(v['api_usd_from_credits'] for v in model_values)
+            consumed = max(0, min(peak, 100) - min(seg[0][1], 100))
+            reasons = []
+            if len(group) < args.min_samples: reasons.append('below min_samples')
+            if len(seg) < 5: reasons.append('fewer than 5 segment samples')
+            if quota['input'] < args.min_tokens: reasons.append('below min_tokens')
+            balances = sorted({(ts, balance) for ts, _, balance in detail
+                               if cutoff is not None and ts >= cutoff and balance is not None})
+            purchased = None; purchased_reason = None
+            if cutoff is None: purchased_reason = 'no observed exhaustion cutoff'
+            elif len({ts for ts, _ in balances}) < 2: purchased_reason = 'fewer than two over-limit balance observations'
+            elif len(balances) != len({ts for ts, _ in balances}):
+                purchased_reason = 'conflicting credit balances at the same timestamp'
+            elif balances[-1][1] > balances[0][1]: purchased_reason = 'balance increased; purchases obscure spending'
+            else: purchased = balances[0][1] - balances[-1][1]
             plan = collections.Counter(x[3] for x in seg).most_common(1)[0][0]
-            consumed = peak - seg[0][1]
-            cycles.append({'account': acc, 'plan': plan, 'start': d0.strftime('%Y-%m-%d %H:%M'), 'end': d1.strftime('%Y-%m-%d %H:%M'),
-                           'start_utc': parse_ts(t0).strftime('%Y-%m-%dT%H:%MZ'), 'end_utc': parse_ts(t1).strftime('%Y-%m-%dT%H:%MZ'), 'peak_at_utc': parse_ts(peak_ts).strftime('%Y-%m-%dT%H:%MZ'),
-                           'hours': round((d1 - d0).total_seconds() / 3600, 1), 'start_pct': seg[0][1], 'peak_pct': peak,
-                           'peak_at': (parse_ts(peak_ts) + tz).strftime('%Y-%m-%d %H:%M'), 'end_pct': seg[-1][1],
-                           'consumed_pct': round(consumed, 1), 'complete': peak >= args.complete_pct, 'input': tin, 'output': tout,
-                           'usd': round(usd, 2), 'usd_per_pct': round(usd / max(consumed, 1), 2), 'usd_standard': round(usd_std, 2), 'usd_standard_per_pct': round(usd_std / max(consumed, 1), 2),
-                           'credits': round(credits, 2), 'credits_per_pct': round(credits / max(consumed, 1), 2), 'credits_standard': round(credits_std, 2),
-                           'credits_fast': round(credits_fast, 2), 'api_usd_from_credits': round(credit_usd, 2), 'api_usd_from_credits_per_pct': round(credit_usd / max(consumed, 1), 2), 'by_model': by,
-                           'resets_at_utc': datetime.datetime.utcfromtimestamp(seg[0][2]).strftime('%Y-%m-%d %H:%M')})
+            window = {'account': acc, 'plan': plan, 'resets_at': reset,
+                      'resets_at_utc': datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat(),
+                      'resets_at_local': (datetime.datetime.fromtimestamp(reset, datetime.timezone.utc) + tz).strftime('%Y-%m-%d %H:%M'),
+                      'first_sample_time': t0, 'last_sample_time': t1,
+                      'start_pct': seg[0][1], 'peak_pct': peak, 'end_pct': seg[-1][1],
+                      'consumed_pct': round(consumed, 4), 'complete': peak >= args.complete_pct,
+                      'partial': bool(reasons), 'partial_reasons': reasons,
+                      'quota_funded': quota, 'over_limit': over, 'exhaustion_at_utc': cutoff,
+                      'purchased_credits_used': purchased, 'purchased_credits_reason': purchased_reason,
+                      'first_over_limit_balance': balances[0][1] if balances else None,
+                      'last_over_limit_balance': balances[-1][1] if balances else None,
+                      'per_1_percent': {field: quota[field] / consumed if consumed else None
+                                        for field in ('input', 'cached', 'output', 'usd', 'credits')}}
+            account_windows.append(window)
+            if reasons or (cycle_since and d1.strftime('%Y-%m-%d') < cycle_since) or (cycle_until and d0.strftime('%Y-%m-%d') > cycle_until): continue
+            cycle = {'account': acc, 'plan': plan, 'start': d0.strftime('%Y-%m-%d %H:%M'),
+                     'end': d1.strftime('%Y-%m-%d %H:%M'), 'start_utc': t0, 'end_utc': t1,
+                     'peak_at_utc': peak_ts, 'peak_at': (parse_ts(peak_ts) + tz).strftime('%Y-%m-%d %H:%M'),
+                     'hours': round((d1 - d0).total_seconds() / 3600, 1),
+                     'start_pct': seg[0][1], 'peak_pct': peak, 'end_pct': seg[-1][1],
+                     'consumed_pct': round(consumed, 1), 'complete': peak >= args.complete_pct,
+                     'by_model': quota['by_model'], 'resets_at_utc': datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).strftime('%Y-%m-%d %H:%M')}
+            for field in ('input', 'output', 'usd', 'usd_standard', 'credits', 'credits_standard', 'credits_fast', 'api_usd_from_credits'):
+                cycle[field] = round(quota[field], 2)
+            for field in ('usd', 'usd_standard', 'credits', 'api_usd_from_credits'):
+                cycle[field + '_per_pct'] = round(quota[field] / consumed, 2) if consumed else None
+            cycles.append(cycle)
+        weekly_windows.extend(account_windows[-getattr(args, 'windows', 5):])
+    baseline = getattr(args, 'baseline_account', None) or next(iter(homes), None)
+    if baseline is not None and baseline not in homes:
+        raise ValueError('baseline account is not a selected account')
+    ranked = {acc: sorted([w for w in weekly_windows if w['account'] == acc],
+                          key=lambda w: w['resets_at'], reverse=True) for acc in homes}
+    account_comparison = []
+    for rank in range(getattr(args, 'windows', 5)):
+        reference = ranked.get(baseline, [])
+        ref = reference[rank]['per_1_percent'] if rank < len(reference) else {}
+        for acc, windows in ranked.items():
+            if rank >= len(windows): continue
+            w = windows[rank]; per = w['per_1_percent']
+            account_comparison.append({'account': acc, 'plan': w['plan'], 'recency_rank': rank + 1,
+                                       'resets_at': w['resets_at'], 'baseline_account': baseline,
+                                       'per_1_percent': per,
+                                       'ratios_to_baseline': {f: per[f] / ref[f] if per[f] is not None and ref.get(f) else None
+                                                              for f in ('input', 'output', 'usd')},
+                                       'ratio_reason': None if all(ref.get(f) and per[f] is not None for f in ('input', 'output', 'usd'))
+                                       else 'missing or zero baseline, or no observed quota increase'})
     cycles.sort(key=lambda c: (c['account'], c['start']))
-    # summary: what one full weekly window (100 %) is worth, per model family, from complete cycles dominated (>= 85 % of tokens) by one base model
+    # summary: what one full weekly window (100 %) is worth, per model family, from complete cycles dominated (>= 75 % of input tokens) by one base model
     fam = collections.defaultdict(list)
     for c in cycles:
         if not c['complete'] or c['consumed_pct'] < 50: continue
@@ -219,9 +306,13 @@ def collect(args):
     from runs import capacity
     current = current_by_account(homes, recs, series, cycles)
     plan_capacity = capacity_from_account_dates(capacity(homes, prices), acc_from, args.tz) if args.provider == 'codex' else {}
-    out = {'meta': {'provider': args.provider, 'generated': (datetime.datetime.utcnow() + tz).strftime('%Y-%m-%d %H:%M'),
+    plan_capacity = {acc: [w for w in windows
+        if (not cycle_since or (parse_ts(w['last_sample_time']) + tz).date().isoformat() >= cycle_since)
+        and (not cycle_until or (parse_ts(w['first_sample_time']) + tz).date().isoformat() <= cycle_until)]
+        for acc, windows in plan_capacity.items()}
+    out = {'weekly_windows': weekly_windows, 'account_comparison': account_comparison, 'meta': {'provider': args.provider, 'generated': (datetime.datetime.utcnow() + tz).strftime('%Y-%m-%d %H:%M'),
                     'generated_utc': datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%MZ'), 'tz_offset_hours': args.tz,
-                    'accounts': sorted(homes), 'homes': ({k: '<redacted>' for k in homes} if args.redact_homes else homes), 'plans': plans, 'since': since, 'until': until, 'cycle_since': cycle_since, 'account_from': acc_from,
+                    'accounts': sorted(homes), 'homes': ({k: '<redacted>' for k in homes} if args.redact_homes else homes), 'plans': plans, 'since': since, 'until': until, 'cycle_since': cycle_since, 'windows': getattr(args, 'windows', 5), 'baseline_account': baseline, 'account_from': acc_from,
                     'long_context_threshold': TH, 'prices': prices['models'], 'prices_source': prices.get('_source'), 'prices_fetched_at': prices.get('_fetched_at'),
                     'prices_overrides': prices.get('_overrides'), 'prices_overrides_used': prices.get('_overrides_used'), 'complete_pct': args.complete_pct,
                     'subscription_prices': subscription['models'], 'subscription_prices_source': subscription.get('_source'), 'subscription_prices_fetched_at': subscription.get('_fetched_at'),
@@ -259,7 +350,9 @@ def main():
     ap.add_argument('--accounts-root', help='directory whose children are provider homes (multi-account layout)')
     ap.add_argument('--accounts', nargs='*', help='with --accounts-root: child names to include')
     ap.add_argument('--since'); ap.add_argument('--until'); ap.add_argument('--last-days', type=int, default=14, help='daily range when --since is absent (default 14)')
-    ap.add_argument('--cycle-days', type=int, default=30, help='quota-cycle range when --since is absent (default 30)')
+    ap.add_argument('--windows', type=int, default=5, help='last N observed weekly windows per account')
+    ap.add_argument('--baseline-account', help='comparison baseline; default first selected account')
+    ap.add_argument('--cycle-days', type=int, default=None, help='quota-cycle lookback when --since is absent (default all collected data)')
     ap.add_argument('--account-from', nargs='*', metavar='LABEL=YYYY-MM-DD', help='ignore an account before a date')
     ap.add_argument('--tz', type=int, default=0, help='day-bucket offset in hours for daily/cycle text fields (default 0 = UTC; hourly is always UTC)')
     ap.add_argument('--prices', default=os.path.join(here, '..', 'prices.json'))
@@ -269,7 +362,9 @@ def main():
     ap.add_argument('--redact-homes', action='store_true', help='do not write the home directory paths into usage.json (for a report you will publish)')
     ap.add_argument('--era-split', default=None, metavar='YYYY-MM-DD', help='also summarise complete windows before/after this date (by window start)')
     ap.add_argument('--min-samples', type=int, default=20); ap.add_argument('--min-tokens', type=int, default=20_000_000)
-    args = ap.parse_args(); out = collect(args)
+    args = ap.parse_args()
+    if args.windows < 1: ap.error('--windows must be positive')
+    out = collect(args)
     print(f"provider {args.provider}  accounts {out['meta']['accounts']}  range {out['meta']['since']}..{out['meta']['until']}  days {len(out['daily'])}  cycles {len(out['cycles'])}")
     for c in out['cycles']:
         print(f"{c['account']:<6} {c['start'][5:]} -> {c['end'][5:]}  {c['hours']:>6}h  {c['start_pct']:>3.0f}->{c['peak_pct']:>3.0f}%  in {c['input']/1e9:5.2f}B out {c['output']/1e6:6.2f}M  ${c['usd']:>7,.0f}  {c['credits']:>7,.0f} cr  {'FULL' if c['complete'] else 'part'}")
