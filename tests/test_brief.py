@@ -62,6 +62,20 @@ class BriefTests(unittest.TestCase):
                                      '(2026-10-01 .. 2026-10-01, UTC+0)')
 
 
+    def test_mixed_selection_header_names_observed_days(self):
+        daily = {'2026-10-01': {'fixture': {
+            '_usage_pct': 10,
+            'sample-model': {'input': 100, 'cached': 20, 'output': 30, 'usd': 1},
+        }}}
+        for by in ('model', 'type'):
+            with self.subTest(by=by):
+                brief = self.run_brief(daily, by, False,
+                                       ('--days', '2026-09-30', '2026-10-01', '2026-10-02'))
+                self.assertEqual(brief.splitlines()[0],
+                                 '# Data brief: daily billable tokens vs. '
+                                 '"one full weekly quota at API prices" '
+                                 '(2026-10-01 .. 2026-10-01, UTC+0)')
+
     def test_empty_model_table_has_seven_columns(self):
         brief = self.run_brief({}, 'model', False)
         table = [line for line in brief.splitlines() if line.startswith('|')]
