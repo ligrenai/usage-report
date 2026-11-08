@@ -10,8 +10,10 @@ from pathlib import Path
 import sys
 
 try:
+    from .quota import cluster_resets
     from .providers import codex as provider
 except ImportError:  # direct script invocation
+    from quota import cluster_resets
     from providers import codex as provider
 
 MISSING = 'NOT-MEASURED'
@@ -220,7 +222,7 @@ def billable(record, prices):
             'billable_output': output * weight('output')}
 
 
-def capacity(homes, prices):
+def capacity(homes, prices, extra_sessions=None):
     result = {}
     for account, home in homes.items():
         samples = defaultdict(lambda: defaultdict(list))
@@ -251,7 +253,16 @@ def capacity(homes, prices):
                 except (TypeError, ValueError):
                     continue
         records, _ = provider.scan({account: home}, include_effort=True,
-                                   quota_callback=receive_quota)
+                                   quota_callback=receive_quota, extra_sessions=extra_sessions)
+        # Merge jittered resets_at of one weekly window (see quota.cluster_resets).
+        canonical = cluster_resets(list(weekly_observations) + list(samples['weekly']))
+        merged_obs = defaultdict(list); merged_samples = defaultdict(list); merged_exhaustion = {}
+        for reset, values in weekly_observations.items(): merged_obs[canonical[reset]].extend(values)
+        for reset, values in samples['weekly'].items():
+            merged_samples[canonical[reset]].extend((w, u, canonical[reset], m) for w, u, _r, m in values)
+        for reset, when in exhaustion.items():
+            key = canonical.get(reset, reset); merged_exhaustion[key] = min(merged_exhaustion.get(key, when), when)
+        weekly_observations = merged_obs; samples['weekly'] = merged_samples; exhaustion = merged_exhaustion
         timed_records = sorted((timestamp(record[0]), record) for record in records if timestamp(record[0]))
         record_times = [item[0] for item in timed_records]
         windows = []

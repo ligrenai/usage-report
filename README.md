@@ -2,6 +2,8 @@
 
 Local Codex CLI usage, shown in OpenAI API value and ChatGPT/Codex subscription credits.
 
+Version 2.0.0 (2026-11-07); see [CHANGELOG.md](CHANGELOG.md).
+
 Price usage from local rollout files, rebuild weekly quota cycles per account,
 render a self-contained HTML report, and write a data brief for a social-post chart.
 Usage collection reads only files already on disk: no provider API calls, CLI
@@ -93,9 +95,10 @@ field for each `message.id`, then sums across unique API messages. The raw
 `block_sum_output_tokens` remains available for comparison; model IDs, effort
 fields present in the transcript, compactions, and timestamp bounds are shown.
 
-`capacity` scans only `sessions/` for each labeled Codex home. It groups quota
-samples by exact `resets_at` for weekly windows and by ten-minute reset boundaries
-for five-hour windows, then
+`capacity` scans `sessions/` for each labeled Codex home, plus any
+`--extra-sessions` roots. It groups weekly quota samples by `resets_at` values
+within 900 seconds of each other (one window; see "Weekly window accounting")
+and five-hour samples by ten-minute reset boundaries, then
 attributes token records in each observed interval by model and effort. It
 reports input, cached, output, uncached, and `billable_*` tokens per observed
 quota percentage point. A window is `partial` unless local samples cover
@@ -125,6 +128,7 @@ members still renders, with a short unavailable note in each section.
 | `collect.py` | `--account-from` | Set an account's start date with `LABEL=YYYY-MM-DD`; see limitations below. |
 | `collect.py` | `--tz` | Set the daily bucket UTC offset; default: 0. |
 | `collect.py` | `--prices`, `--out`, `--redact-homes` | Select price JSON, output directory, and home-path redaction. |
+| `collect.py` | `--extra-sessions` | Extra session roots per account, `LABEL=DIR` (repeatable) or `*=DIR` with one child per account label; also `$USAGE_REPORT_EXTRA_SESSIONS` (entries separated by `:`). Each root uses the `YYYY/MM/DD/rollout-*.jsonl` layout and may hold zstd-compressed `rollout-*.jsonl.zst` (needs the `zstd` binary). Example: an archive of older rollouts at `~/.codex-archive/<label>/sessions`. A rollout found live and archived is read once (live copy wins). |
 | `collect.py` | `--subscription-prices` | Select the ChatGPT/Codex credit and Fast multiplier snapshot; defaults to `prices.subscription.json`. |
 | `collect.py` | `--complete-pct`, `--min-samples`, `--min-tokens` | Cycle thresholds; defaults: 95%, 20 samples, 20 million input tokens. |
 | `fetch_prices.py` | `--from-file`, `--out` | Parse a saved pricing page or choose the price JSON output. |
@@ -135,13 +139,20 @@ members still renders, with a short unavailable note in each section.
 
 ### Local data sources
 
-The Codex provider scans `sessions/YYYY/MM/DD/rollout-*.jsonl` under each home.
+The Codex provider scans `sessions/YYYY/MM/DD/rollout-*.jsonl` under each home,
+and `rollout-*.jsonl` / `rollout-*.jsonl.zst` under any `--extra-sessions` root.
 It reads per-request `token_usage_record` events. For older rollouts without
 those events, it uses deltas of `token_count.info.total_token_usage`.
 
 Quota samples come from `rate_limits.primary` or `rate_limits.secondary` when
-`window_minutes` identifies a weekly window (at least 10,000 minutes). Cycles
-are grouped per account by exact `resets_at`.
+`window_minutes` identifies a weekly window (at least 10,000 minutes; pro and
+promax report it in `primary` with `secondary` null, plus reports a 300-minute
+`primary` and the weekly `secondary`). Samples whose `limit_id` is neither
+absent nor `codex` (for example `premium`) are separate meters and are only
+counted in `credits.<account>.limit_id_counts`. Cycles are grouped per account by
+`resets_at` with a 900-second tolerance: concurrent sessions report the same
+reset with seconds-to-minutes of jitter, while an early reset moves `resets_at`
+by hours or days and starts its own window.
 Daily quota consumption sums increases in each window's running maximum.
 
 Legacy `token_count` totals are cumulative snapshots. The first snapshot in a
@@ -158,6 +169,13 @@ rollout files because a fork can replay the same request with a new timestamp.
 For older fork siblings that have only legacy counters, identical same-tier delta
 segments sharing one `forked_from_id` are counted once. This removes only exact
 replays; divergent branches are retained.
+
+Event timestamps: some forked or subagent rollouts stamp every event with one
+identical outer timestamp (the file-creation time). Only such files, or an event
+stamped more than an hour before its own turn started, are re-timed to the
+turn's `task_started.started_at`. A long turn whose events run hours after its
+start keeps the real event times (v1 moved them onto the turn start, which put
+hours of usage into one hour and left the following hours empty).
 
 Each token record also carries `service_tier`: `standard`, `fast`, or `unknown`.
 The historical `priority` setting is normalized to `fast`. A tier in the usage
@@ -186,9 +204,16 @@ Standard and remain visible in the `unknown` breakdown.
   prices when that context has no input rate. Published contexts take precedence.
   Applied entries appear in `meta.prices_overrides_used`; the included overrides
   also price `codex-auto-review` at `gpt-5.6-luna` rates (no published rate exists).
-- Missing long-context rates fall back to short-context rates. Unknown models
-  use the price file's `fallback_model`; their fallback rates are not listed in
-  the report because that identifier is not exported into usage metadata.
+- `long_context_rule` in the overrides file fills a missing long column for the
+  listed model prefixes (currently `gpt-5.6` and `gpt-6`: 2x input/cached/cache
+  write and 1.5x output, as the model pages state for prompts over 272K input
+  tokens). An explicit long column on the page or in `models` wins over the rule;
+  rule entries appear as `<model>/long (rule)` in `meta.prices_overrides_used`.
+  Other missing long-context rates fall back to short-context rates.
+- Models absent from the price table are priced at the price file's
+  `fallback_model` and listed in `meta.unpriced_models` (requests, input, output,
+  `priced_as`); `collect.py` also prints a warning. Refresh the table with
+  `scripts/fetch_prices.py` when a new model appears.
 - `usd` prices uncached input, cached input, and output separately.
   `usd_standard` prices the same tokens at short-context rates.
   `billable_uncached`, `billable_cached`, and `billable_output` weight each token
@@ -242,7 +267,8 @@ fetching. Without `--data-url`, the report makes no network requests.
 
 | Section | Fields / nesting |
 | --- | --- |
-| `meta` | `provider`, `generated`, `generated_utc` (UTC snapshot timestamp), `accounts`, `homes`, `plans`, `since`, `until`, `cycle_since` (null for all data), `windows`, `baseline_account`, `account_from`, `tz_offset_hours`, `long_context_threshold`, `prices`, `prices_source`, `prices_fetched_at`, `subscription_prices`, `subscription_prices_source`, `credits_per_api_usd`, `service_tier_counts`, `service_tier_source_counts`, `complete_pct`, `notes` |
+| `credits` | account → `first_balance`, `lowest_balance`, `spent`, `spent_at_or_over_100`, `spent_below_100`, `possible_topups`, `balance_samples`, `limit_id_counts`, `rate_limit_reached_type_counts`, `credit_flags` |
+| `meta` | `provider`, `generated`, `generated_utc` (UTC snapshot timestamp), `accounts`, `homes`, `plans`, `since`, `until`, `cycle_since` (null for all data), `windows`, `baseline_account`, `account_from`, `tz_offset_hours`, `long_context_threshold`, `prices`, `prices_source`, `prices_fetched_at`, `prices_overrides_used`, `unpriced_models`, `reset_tolerance_seconds`, `extra_session_roots`, `subscription_prices`, `subscription_prices_source`, `credits_per_api_usd`, `service_tier_counts`, `service_tier_source_counts`, `complete_pct`, `notes` |
 | `daily` | date → account → model key; account-level `_usage_pct` |
 | `hourly` | UTC hour → account → model key; account-level `_usage_pct` |
 | `cycles` | `account`, `plan`, `start`, `end`, `start_utc`, `end_utc`, `peak_at`, `peak_at_utc`, `resets_at_utc`, `hours`, `start_pct`, `peak_pct`, `end_pct`, `consumed_pct`, `complete`, `input`, `output`, `usd`, `usd_per_pct`, `usd_standard`, `usd_standard_per_pct`, `credits`, `credits_per_pct`, `credits_standard`, `credits_fast`, `api_usd_from_credits`, `api_usd_from_credits_per_pct`, `by_model` |
@@ -325,7 +351,14 @@ Records through the first sample reporting 100% weekly usage or
 are `over_limit`. Per-1% and full-window estimates use quota-funded records.
 A zero observed percentage increase yields null per-1% values.
 `credits`, `credits_standard`, and `credits_fast` are price-table estimates,
-not purchased credits. `purchased_credits_used` is the decrease between the
+not purchased credits. Observed credit balances (`rate_limits.credits.balance`)
+are reported per window in `credits_balance` and per account in the top-level
+`credits` object: `spent` is the decrease of the running minimum of the balance
+over time (concurrent sessions report stale balances, so summing every drop
+overcounts), split into `spent_at_or_over_100` and `spent_below_100` by the
+weekly used percent of the sample that showed the decrease; a balance above
+every earlier observation is listed in `possible_topups`. The account object also
+counts `limit_id`, `rate_limit_reached_type` and `has_credits`/`unlimited` flags. `purchased_credits_used` is the decrease between the
 first and last credit balance observations at or after the cutoff; it is null
 with a reason when evidence is missing or the balance increases. Purchases
 during an interval can obscure spending. These are sampled boundaries, not

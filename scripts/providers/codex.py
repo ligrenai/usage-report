@@ -12,12 +12,19 @@ does not carry a tier, the surrounding `thread_settings_applied` timeline is use
 Legacy-only forked rollouts with a resolvable parent have their matching legacy prefix
 removed, preserving usage appended after the fork; unresolved sibling replays use an
 exact same-tier fallback.
-Quota: `token_count.rate_limits.primary|secondary` samples whose window is the weekly one (>= 10000 min).
+Quota: `token_count.rate_limits.primary|secondary` samples whose window is the weekly one (>= 10000 min;
+pro/promax report it in primary, plus in secondary) and whose `limit_id` is absent or `codex`.
 Some forked/subagent rollouts stamp every event with the file-creation time; those events
-are re-timed to `task_started.started_at` when the outer timestamp is stale.
+are re-timed to `task_started.started_at` only when the outer timestamp is stale: the file
+stamps every event with one identical outer timestamp, or an event is stamped more than an
+hour *before* its own turn started. A long turn whose events run hours after its start keeps
+its real event timestamps (v2 fix: re-timing those moved hours of usage onto the turn start).
+Extra session roots (for example an archive of old rollouts) can be scanned per account;
+they may hold `rollout-*.jsonl` or zstd-compressed `rollout-*.jsonl.zst` (decompressed with
+the `zstd` binary, `--long=27`). A rollout present in both places is read once (live copy wins).
 """
 import datetime
-import glob, json, os
+import glob, json, os, subprocess
 from collections import defaultdict
 
 NAME = 'codex'
@@ -100,17 +107,23 @@ def _format_timestamp(value):
     return value.isoformat(timespec='seconds').replace('+00:00', 'Z')
 
 
-def _effective_timestamp(timestamp, turn_start, allow_retime=True):
+def _effective_timestamp(timestamp, turn_start, allow_retime=True, stale_file=False):
     """Repair rollout timestamps copied from the file-creation time.
 
     Some forked/subagent rollouts give every JSONL event the same outer
-    timestamp. When that timestamp is materially away from the turn's own
-    ``started_at``, use the turn start for attribution and quota ordering.
+    timestamp (``stale_file``). When that timestamp is materially away from the
+    turn's own ``started_at``, use the turn start for attribution and quota
+    ordering. In a file with real per-event timestamps, only an event stamped
+    more than an hour *before* its turn started is stale; an event hours after
+    its turn start is an ordinary long turn and keeps its own time.
     """
     if not allow_retime or not turn_start:
         return timestamp
     event_time = _parse_timestamp(timestamp)
-    if event_time is None or abs((event_time - turn_start).total_seconds()) <= 3600:
+    if event_time is None:
+        return timestamp
+    delta = (event_time - turn_start).total_seconds()
+    if abs(delta) <= 3600 or (not stale_file and delta > 0):
         return timestamp
     return _format_timestamp(turn_start)
 
@@ -148,35 +161,94 @@ def _replayed_legacy_prefix(child, parent):
     # first request. Real copied histories contain a contiguous run.
     return best if best >= 2 else 0
 
-def scan(homes, files=None, include_effort=False, quota_callback=None):
-    return _scan(homes, files, include_effort, quota_callback)
+def scan(homes, files=None, include_effort=False, quota_callback=None, extra_sessions=None):
+    return _scan(homes, files, include_effort, quota_callback, extra_sessions=extra_sessions)
 
 
-def _scan(homes, files=None, include_effort=False, quota_callback=None, session_root=None):
+def _rollout_paths(home, extra_dirs):
+    """Live rollouts plus extra roots (.jsonl or .jsonl.zst); one path per rollout name, live first."""
+    chosen = {}
+    roots = [(os.path.join(home, 'sessions'), ('rollout-*.jsonl',))]
+    roots += [(d, ('rollout-*.jsonl', 'rollout-*.jsonl.zst')) for d in extra_dirs or []]
+    for root, patterns in roots:
+        for pattern in patterns:
+            for path in glob.glob(os.path.join(root, '*', '*', '*', pattern)):
+                name = os.path.basename(path)
+                if name.endswith('.zst'):
+                    name = name[:-4]
+                chosen.setdefault(name, path)
+    return list(chosen.values())
+
+
+def _moved_copy(path, extra_dirs):
+    """The copy of a live rollout that was moved (plain or .zst) into an extra root after discovery, or None."""
+    name = os.path.basename(path)
+    for d in extra_dirs or []:
+        for candidate in glob.glob(os.path.join(d, '*', '*', '*', name + '.zst')) + glob.glob(os.path.join(d, '*', '*', '*', name)):
+            if os.path.isfile(candidate) and not os.path.islink(candidate):
+                return candidate
+    return None
+
+
+def _read_lines(path):
+    """Yield raw lines of a rollout; .zst files are decompressed by the zstd binary (no symlinks followed)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    if not path.endswith('.zst'):
+        with os.fdopen(fd, 'rb') as fh:
+            yield from fh
+        return
+    with os.fdopen(fd, 'rb') as fh:
+        try:
+            proc = subprocess.Popen(['zstd', '-dcq', '--long=27'], stdin=fh, stdout=subprocess.PIPE)
+        except FileNotFoundError as error:
+            raise RuntimeError('reading .jsonl.zst rollouts needs the zstd binary on PATH') from error
+        try:
+            yield from proc.stdout
+        finally:
+            proc.stdout.close()
+            if proc.wait() != 0:
+                raise ValueError(f'zstd could not decompress {path}')
+
+
+def _scan(homes, files=None, include_effort=False, quota_callback=None, session_root=None, extra_sessions=None):
     recs = []; series = {}; seen_usage_ids = set(); seen_legacy_segments = set()
     for acc, home in homes.items():
         series.setdefault(acc, [])
         parsed_files = []
         session_index = {}
-        paths = files.get(acc, []) if files is not None else glob.glob(os.path.join(home, 'sessions', '*', '*', '*', 'rollout-*.jsonl'))
-        permitted_root = (os.path.realpath(session_root) if session_root is not None
-                          else os.path.join(os.path.realpath(home), 'sessions'))
-        for f in sorted(paths):
+        extra_dirs = list((extra_sessions or {}).get(acc, []))
+        paths = files.get(acc, []) if files is not None else _rollout_paths(home, extra_dirs)
+        permitted_roots = ([os.path.realpath(session_root)] if session_root is not None
+                           else [os.path.join(os.path.realpath(home), 'sessions')])
+        permitted_roots += [os.path.realpath(d) for d in extra_dirs]
+        for f in sorted(paths, key=lambda path: os.path.basename(path)):
+            if not os.path.lexists(f):
+                # Moved to an extra root (for example archived) between discovery and this read: use that copy.
+                f = _moved_copy(f, extra_dirs) or f
             if os.path.islink(f) or not os.path.isfile(f):
                 raise ValueError(f'not a regular rollout file: {f}')
             resolved = os.path.realpath(f)
-            if os.path.commonpath((permitted_root, resolved)) != permitted_root:
+            if not any(os.path.commonpath((root, resolved)) == root for root in permitted_roots):
                 raise ValueError(f'rollout file outside sessions: {f}')
             model = '?'; first_model = '?'; prev = None; effort = '?'
             session_ids = set(); primary_session_id = None; forked_from_id = None
             active_tier = None
             legacy = []; legacy_by_tier = defaultdict(list); usage_records = []
             rows = []
-            with os.fdopen(os.open(f, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as fh:
-                for raw_line in fh:
-                    try: j = json.loads(raw_line)
-                    except Exception: continue
-                    rows.append(j)
+            try:
+                lines = list(_read_lines(f))
+            except FileNotFoundError:
+                # Moved to an extra root after the checks above: read that copy instead.
+                moved = _moved_copy(f, extra_dirs)
+                if not moved:
+                    raise
+                lines = list(_read_lines(moved))
+            for raw_line in lines:
+                try: j = json.loads(raw_line)
+                except Exception: continue
+                rows.append(j)
+            outer_stamps = {j.get('timestamp') for j in rows if j.get('type') != 'session_meta' and j.get('timestamp')}
+            stale_file = len(outer_stamps) == 1 and len(rows) > 1
 
             turn_starts = {}
             for j in rows:
@@ -240,14 +312,16 @@ def _scan(homes, files=None, include_effort=False, quota_callback=None, session_
                 turn_start = turn_starts.get(turn_id)
                 if not turn_start and len(turn_starts) == 1:
                     turn_start = next(iter(turn_starts.values()))
-                timestamp = _effective_timestamp(j.get('timestamp'), turn_start, allow_retime)
+                timestamp = _effective_timestamp(j.get('timestamp'), turn_start, allow_retime, stale_file)
                 if typ == 'event_msg' and p.get('type') == 'token_count':
                     rate_timestamp = _effective_timestamp(
-                        j.get('timestamp'), turn_start, allow_retime_rate,
+                        j.get('timestamp'), turn_start, allow_retime_rate, stale_file,
                     )
                     if quota_callback:
                         quota_callback(acc, rate_timestamp, p.get('rate_limits') or {})
-                    for k in ('primary', 'secondary'):
+                    limit_id = (p.get('rate_limits') or {}).get('limit_id')
+                    for k in ('primary', 'secondary') if limit_id in (None, '', 'codex') else ():
+                        # Other limit ids (for example "premium") are separate meters, not the weekly Codex quota.
                         rl = (p.get('rate_limits') or {}).get(k)
                         if rl and rl.get('used_percent') is not None and (rl.get('window_minutes') or 0) >= 10000 and rl.get('resets_at'):
                             series[acc].append((rate_timestamp, float(rl['used_percent']), int(rl['resets_at']), (p.get('rate_limits') or {}).get('plan_type') or '?'))

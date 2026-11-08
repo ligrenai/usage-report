@@ -280,14 +280,25 @@ global.matchMedia = () => ({addEventListener() {}});
                                   out=str(root / 'out'), windows=windows, baseline_account='a')
         return collect(args)
 
-    # REGRESSION: exact weekly resets are distinct even inside one rounded bucket.
-    def test_resets_sixty_seconds_apart_remain_distinct(self):
+    # REGRESSION (v2): the CLI reports one weekly reset with seconds-to-minutes of jitter across
+    # concurrent sessions (measured spread up to 54 s; distinct windows were >= 4 h apart).
+    # resets_at values within 900 s are one window; v1 split them into separate windows.
+    def test_jittered_resets_sixty_seconds_apart_are_one_window(self):
         with tempfile.TemporaryDirectory() as temp:
             result = self.observed_report(Path(temp), [(0, 1783382400, 0, False),
-                (1, 1783382400, 10, False), (2, 1783382460, 0, False),
+                (1, 1783382400, 10, False), (2, 1783382460, 5, False),
                 (3, 1783382460, 10, False)], (1, 3))
-            self.assertEqual([w['resets_at'] for w in result['weekly_windows']], [1783382400, 1783382460])
-            self.assertEqual([w['resets_at'] for w in result['capacity']['a']], [1783382400, 1783382460])
+            self.assertEqual([w['resets_at'] for w in result['weekly_windows']], [1783382400])
+            self.assertEqual([w['resets_at'] for w in result['capacity']['a']], [1783382400])
+            self.assertEqual([w['quota_funded']['input'] for w in result['weekly_windows']], [200])
+
+    # An early reset moves resets_at by hours or days and starts its own window.
+    def test_early_reset_hours_apart_stays_distinct(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result = self.observed_report(Path(temp), [(0, 1783382400, 0, False),
+                (1, 1783382400, 90, False), (2, 1783382400 + 4 * 3600, 0, False),
+                (3, 1783382400 + 4 * 3600, 10, False)], (1, 3))
+            self.assertEqual([w['resets_at'] for w in result['weekly_windows']], [1783382400, 1783382400 + 4 * 3600])
             self.assertEqual([w['quota_funded']['input'] for w in result['weekly_windows']], [100, 100])
 
     # REGRESSION: attribution order and last-N reset order are independent.

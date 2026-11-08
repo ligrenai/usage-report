@@ -11,6 +11,7 @@ provider's single default home (codex: $CODEX_HOME or ~/.codex); --home label=pa
 import argparse, bisect, collections, datetime, json, math, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from providers import PROVIDERS
+from quota import cluster_resets, credit_usage, split_events
 
 def parse_ts(ts): return datetime.datetime.fromisoformat(ts.replace('Z', '+00:00'))
 
@@ -29,7 +30,15 @@ def load_prices(path):
                 if slot.get(cls, {}).get('input') is None:   # fetched page wins; overrides only fill what the page does not publish
                     slot[cls] = dict(vals); used.append(f'{m}/{cls}')
         p['long_context_threshold'] = p.get('long_context_threshold') or o.get('long_context_threshold', 272000)
-        p['_overrides'] = ov; p['_overrides_used'] = used
+        rule = o.get('long_context_rule') or {}
+        for m, cols in p['models'].items():
+            # Model pages state "more than 272K input tokens are priced at 2x input and cache rates and 1.5x
+            # output". Applied only when neither the page nor an explicit override gives a long column.
+            if cols.get('long') or not cols.get('short') or not any(m.startswith(x) for x in rule.get('applies_to_prefixes', [])):
+                continue
+            cols['long'] = {k: round(v * rule.get('multipliers', {}).get(k, 1.0), 6) for k, v in cols['short'].items()}
+            used.append(f'{m}/long (rule)')
+        p['_overrides'] = os.path.basename(ov); p['_overrides_used'] = used
     return p
 
 
@@ -61,13 +70,35 @@ def capacity_from_account_dates(windows, account_from, tz_offset_hours):
                       (parse_ts(window['first_sample_time']) + offset).date().isoformat() >= account_from[account]]
             for account, account_windows in windows.items()}
 
+def parse_extra_sessions(specs, homes):
+    """--extra-sessions LABEL=DIR (repeatable) and $USAGE_REPORT_EXTRA_SESSIONS (LABEL=DIR entries separated by os.pathsep).
+
+    DIR has the sessions layout YYYY/MM/DD/rollout-*.jsonl[.zst], for example an archive of older rollouts.
+    A label may also be '*' with DIR containing one child per account label (DIR/<label>/sessions or DIR/<label>).
+    """
+    entries = list(specs or [])
+    env = os.environ.get('USAGE_REPORT_EXTRA_SESSIONS')
+    if env: entries += [e for e in env.split(os.pathsep) if e]
+    extra = collections.defaultdict(list)
+    for entry in entries:
+        if '=' not in entry: raise ValueError(f'extra sessions entry needs LABEL=DIR: {entry}')
+        label, path = entry.split('=', 1); path = os.path.expanduser(path)
+        targets = list(homes) if label == '*' else [label]
+        for acc in targets:
+            if acc not in homes: raise ValueError(f'extra sessions label is not a selected account: {acc}')
+            d = path
+            if label == '*':
+                d = os.path.join(path, acc, 'sessions') if os.path.isdir(os.path.join(path, acc, 'sessions')) else os.path.join(path, acc)
+            if os.path.isdir(d): extra[acc].append(d)
+    return dict(extra)
+
 def collect(args):
     prov = PROVIDERS[args.provider]
     prices = load_prices(args.prices)
     subscription = load_subscription_prices(args.subscription_prices)
     TH = prices['long_context_threshold']
     tz = datetime.timedelta(hours=args.tz)
-    today = (datetime.datetime.utcnow() + tz).date()
+    today = (datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + tz).date()
     since = args.since or (today - datetime.timedelta(days=args.last_days)).isoformat()
     until = args.until or today.isoformat()
     cycle_since = args.since or ((today - datetime.timedelta(days=args.cycle_days)).isoformat() if args.cycle_days is not None else None)
@@ -75,8 +106,27 @@ def collect(args):
     if args.home: homes = prov.parse_homes(args.home)
     elif args.accounts_root: homes = prov.expand_root(args.accounts_root, args.accounts)
     else: homes = prov.default_homes(args)
+    extra_sessions = parse_extra_sessions(getattr(args, 'extra_sessions', None), homes)
     quota_details = collections.defaultdict(list)
+    limit_counts = collections.defaultdict(collections.Counter); reached_counts = collections.defaultdict(collections.Counter)
+    credit_flags = collections.defaultdict(collections.Counter); balance_stream = collections.defaultdict(list)
     def receive_quota(account, ts, limits):
+        limit_counts[account][str(limits.get('limit_id') or 'none')] += 1
+        reached_counts[account][str(limits.get('rate_limit_reached_type') or limits.get('rateLimitReachedType') or 'none')] += 1
+        credits_all = limits.get('credits') or {}
+        for flag in ('has_credits', 'unlimited'):
+            if credits_all.get(flag) is not None: credit_flags[account][f'{flag}={bool(credits_all[flag])}'] += 1
+        if limits.get('limit_id') not in (None, '', 'codex'):
+            return
+        try:
+            account_balance = float(credits_all['balance']) if credits_all.get('balance') is not None else None
+            weekly = next((limits.get(slot) for slot in ('primary', 'secondary')
+                           if ((limits.get(slot) or {}).get('window_minutes') or 0) >= 10000), None) or {}
+            used_now = float(weekly['used_percent']) if weekly.get('used_percent') is not None else None
+            if account_balance is not None and math.isfinite(account_balance) and account_balance >= 0:
+                balance_stream[account].append((ts, account_balance, used_now))
+        except (TypeError, ValueError):
+            pass
         for slot in ('primary', 'secondary'):
             value = limits.get(slot) or {}
             if (value.get('window_minutes') or 0) < 10000 or not value.get('resets_at'):
@@ -93,12 +143,21 @@ def collect(args):
                        limits.get('rate_limit_reached_type') or limits.get('rateLimitReachedType'))
             quota_details[account].append((ts, int(value['resets_at']),
                                            reached == 'rate_limit_reached', balance))
-    recs, series = prov.scan(homes, quota_callback=receive_quota)
-    series = {acc: [(ts, used, int(resets), plan) for ts, used, resets, plan in s] for acc, s in series.items()}
+    recs, series = prov.scan(homes, quota_callback=receive_quota, extra_sessions=extra_sessions)
+    # One window per reset: resets_at jitters by seconds to minutes between samples of the same window.
+    canonical = {acc: cluster_resets([int(x[2]) for x in series.get(acc, [])] + [x[1] for x in quota_details[acc]])
+                 for acc in homes}
+    series = {acc: [(ts, used, canonical[acc][int(resets)], plan) for ts, used, resets, plan in s] for acc, s in series.items()}
+    for acc in list(quota_details):
+        quota_details[acc] = [(ts, canonical[acc][reset], reached, balance) for ts, reset, reached, balance in quota_details[acc]]
     plans = {acc: (collections.Counter(x[3] for x in s).most_common(1) or [('?', 0)])[0][0] for acc, s in series.items()}
+    unpriced = collections.defaultdict(lambda: {'requests': 0, 'input': 0, 'output': 0})
     def price(model, cls):
         m = prices['models'].get(model) or prices['models'][prices['fallback_model']]
         return m.get(cls) or m['short']
+    def note_unpriced(model, i, o):
+        if model not in prices['models']:
+            u = unpriced[model]; u['requests'] += 1; u['input'] += i; u['output'] += o
     def cost(model, cls, i, c, o):
         p = price(model, cls); return (i - c) / 1e6 * p.get('input', 0) + c / 1e6 * p.get('cached', 0) + o / 1e6 * p.get('output', 0)
     def subscription_model(model):
@@ -120,6 +179,8 @@ def collect(args):
                 'credits_standard': 0.0, 'credits': 0.0, 'credits_fast': 0.0, 'api_usd_from_credits': 0.0,
                 'billable_uncached': 0.0, 'billable_cached': 0.0, 'billable_output': 0.0,
                 'fast_requests': 0, 'standard_requests': 0, 'unknown_requests': 0}
+    for _ts, _acc, _model, _i, _c, _o, *_rest in recs:
+        note_unpriced(_model, _i, _o)
     def add_metrics(target, model, cls, i, c, o, tier):
         base_credits = credit_cost(model, i, c, o)
         multiplier = fast_multiplier(model) if tier == 'fast' else 1.0
@@ -185,6 +246,9 @@ def collect(args):
             add(by, model, 'long' if size > TH else 'short', i, c, o, tier)
         return dict(totals(by), by_model=by)
     for acc in homes:
+        balance_stream[acc].sort(key=lambda item: item[0])
+    account_credits = {acc: credit_usage(balance_stream[acc]) for acc in homes}
+    for acc in homes:
         samples = series.get(acc, [])
         groups = collections.defaultdict(list)
         for sample in sorted(set(samples)): groups[sample[2]].append(sample)
@@ -228,7 +292,13 @@ def collect(args):
             elif balances[-1][1] > balances[0][1]: purchased_reason = 'balance increased; purchases obscure spending'
             else: purchased = balances[0][1] - balances[-1][1]
             plan = (collections.Counter(x[3] for x in seg).most_common(1) or [('?', 0)])[0][0]
-            window = {'account': acc, 'plan': plan, 'resets_at': reset,
+            in_window = [b for ts, b, _u in balance_stream[acc] if ts >= t0 and (nxt is None or ts < nxt)]
+            window_spend = {'first_balance': in_window[0] if in_window else None,
+                            'lowest_balance': min(in_window) if in_window else None,
+                            **split_events(account_credits[acc]['events'], t0, nxt),
+                            'possible_topups': [t for t in account_credits[acc]['possible_topups']
+                                                if t['at_utc'] >= t0 and (nxt is None or t['at_utc'] < nxt)]}
+            window = {'account': acc, 'plan': plan, 'resets_at': reset, 'credits_balance': window_spend,
                       'resets_at_utc': datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat(),
                       'resets_at_local': (datetime.datetime.fromtimestamp(reset, datetime.timezone.utc) + tz).strftime('%Y-%m-%d %H:%M'),
                       'first_sample_time': t0, 'last_sample_time': t1,
@@ -315,16 +385,27 @@ def collect(args):
         summary[model] = window_stats(cs)
     from runs import capacity
     current = current_by_account(homes, recs, series, cycles)
-    plan_capacity = capacity_from_account_dates(capacity(homes, prices), acc_from, args.tz) if args.provider == 'codex' else {}
+    plan_capacity = capacity_from_account_dates(capacity(homes, prices, extra_sessions), acc_from, args.tz) if args.provider == 'codex' else {}
     plan_capacity = {acc: [w for w in windows
         if (not cycle_since or (parse_ts(w['last_sample_time']) + tz).date().isoformat() >= cycle_since)
         and (not cycle_until or (parse_ts(w['first_sample_time']) + tz).date().isoformat() <= cycle_until)]
         for acc, windows in plan_capacity.items()}
-    out = {'weekly_windows': weekly_windows, 'account_comparison': account_comparison, 'meta': {'provider': args.provider, 'generated': (datetime.datetime.utcnow() + tz).strftime('%Y-%m-%d %H:%M'),
-                    'generated_utc': datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%MZ'), 'tz_offset_hours': args.tz,
+    credits_summary = {}
+    for acc in homes:
+        spend = account_credits[acc]
+        credits_summary[acc] = {**{k: spend[k] for k in ('first_balance', 'lowest_balance', 'spent', 'spent_at_or_over_100', 'spent_below_100', 'possible_topups')},
+                                'balance_samples': len(balance_stream[acc]), 'limit_id_counts': dict(limit_counts[acc]),
+                                'rate_limit_reached_type_counts': dict(reached_counts[acc]), 'credit_flags': dict(credit_flags[acc])}
+    if unpriced:
+        print('WARNING unpriced models (priced at fallback ' + prices['fallback_model'] + '): ' +
+              ', '.join(f"{m} requests={u['requests']} input={u['input']} output={u['output']}" for m, u in sorted(unpriced.items())), file=sys.stderr)
+    out = {'weekly_windows': weekly_windows, 'credits': credits_summary, 'account_comparison': account_comparison, 'meta': {'provider': args.provider, 'generated': (datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + tz).strftime('%Y-%m-%d %H:%M'),
+                    'generated_utc': datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None).strftime('%Y-%m-%dT%H:%MZ'), 'tz_offset_hours': args.tz,
                     'accounts': sorted(homes), 'homes': ({k: '<redacted>' for k in homes} if args.redact_homes else homes), 'plans': plans, 'since': since, 'until': until, 'cycle_since': cycle_since, 'windows': getattr(args, 'windows', 5), 'baseline_account': baseline, 'account_from': acc_from,
                     'long_context_threshold': TH, 'prices': prices['models'], 'prices_source': prices.get('_source'), 'prices_fetched_at': prices.get('_fetched_at'),
                     'prices_overrides': prices.get('_overrides'), 'prices_overrides_used': prices.get('_overrides_used'), 'complete_pct': args.complete_pct,
+                    'unpriced_models': {m: dict(u, priced_as=prices['fallback_model']) for m, u in sorted(unpriced.items())},
+                    'reset_tolerance_seconds': 900, 'extra_session_roots': {a: len(v) for a, v in extra_sessions.items()},
                     'subscription_prices': subscription['models'], 'subscription_prices_source': subscription.get('_source'), 'subscription_prices_fetched_at': subscription.get('_fetched_at'),
                     'credits_per_api_usd': subscription['_credits_per_api_usd'], 'api_equivalent_basis': subscription.get('_api_equivalent_basis', 'current_api_price'),
                     'api_reference_prices': subscription.get('_api_reference_prices', {}), 'api_reference_note': subscription.get('_api_reference_note'),
@@ -332,7 +413,9 @@ def collect(args):
                     'notes': ['tokens come only from files on this machine; usage elsewhere is invisible',
                               'input includes cached; uncached = input - cached; output includes reasoning',
                               'cache writes are not counted (no counter in the source files)',
-                              'cycle = one weekly used_percent window (grouped by resets_at); complete = peak >= complete_pct',
+                              'cycle = one weekly used_percent window: resets_at values within 900 s are one window (the CLI jitters them), an early reset starts a new window; weekly = the primary or secondary slot with window_minutes 10080 (pro/promax: primary; plus: secondary); complete = peak >= complete_pct',
+                              'credits: balance from rate_limits.credits; spent = decrease of the running minimum of the balance (concurrent sessions report stale values), split at weekly used >= 100 %; a new maximum is listed as a possible top-up',
+                              'unpriced_models: models absent from the price table, priced at the fallback model and listed here; refresh prices with scripts/fetch_prices.py',
                               'long context = request input > threshold, priced at the long column and keyed as <model>[1m]',
                               'daily _usage_pct = weekly quota percentage consumed that day per account (sum of used_percent increases)',
                               'daily is bucketed at tz_offset_hours (default 0 = UTC); hourly is UTC (keys YYYY-MM-DDTHH:00Z) so a viewer can re-bucket into local days',
@@ -343,7 +426,7 @@ def collect(args):
                               'api_usd_from_credits = subscription credits mapped to the current API Standard reference prices, with the observed subscription Fast multiplier; this is approximate, not an official subscription billing rule or subscription money paid',
                               'service_tier is read directly when present, otherwise inferred from thread_settings_applied; unknown tiers are priced at standard speed',
                               'billable_* = tokens weighted by long price / short price per token type for [1m] buckets (weight 1 for short buckets); use these for token charts that should follow the pricing rule',
-                              'plan = ChatGPT plan_type reported by the CLI for that account/cycle (pro, prolite, plus); quota sizes differ per plan']},
+                              'plan = ChatGPT plan_type reported by the CLI for that account/cycle (plus, pro, prolite, promax); quota sizes differ per plan']},
            'summary': {'per_model_full_window': summary, 'per_era_full_window': eras, 'method': 'complete cycles (peak >= complete_pct, consumed >= 50 pts) whose top base model holds >= 75 % of input tokens; each window scaled to 100 %'},
            'daily': {d: daily[d] for d in sorted(daily)}, 'hourly': {h: hourly[h] for h in sorted(hourly)}, 'cycles': cycles,
            'current': current, 'capacity': plan_capacity}
@@ -371,6 +454,7 @@ def main():
     ap.add_argument('--complete-pct', type=float, default=95.0)
     ap.add_argument('--redact-homes', action='store_true', help='do not write the home directory paths into usage.json (for a report you will publish)')
     ap.add_argument('--era-split', default=None, metavar='YYYY-MM-DD', help='also summarise complete windows before/after this date (by window start)')
+    ap.add_argument('--extra-sessions', nargs='*', metavar='LABEL=DIR', help='extra session roots per account (YYYY/MM/DD/rollout-*.jsonl or .jsonl.zst, e.g. an archive); LABEL * = DIR/<account>[/sessions]; also $USAGE_REPORT_EXTRA_SESSIONS')
     ap.add_argument('--min-samples', type=int, default=20); ap.add_argument('--min-tokens', type=int, default=20_000_000)
     args = ap.parse_args()
     if args.windows < 1: ap.error('--windows must be positive')

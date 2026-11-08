@@ -1190,6 +1190,15 @@ JAVASCRIPT = r"""
       'Prices fetched at ' + localTime(meta.prices_fetched_at) + '; source ' + (meta.prices_source || 'not provided') + '. Subscription rates source ' + (meta.subscription_prices_source || 'not provided') + '. ' +
         (meta.prices_overrides ? 'Applied overrides: ' + meta.prices_overrides + '.' : '')
     ];
+    const unpriced = Object.entries(meta.unpriced_models || {});
+    if (unpriced.length) notes.unshift('WARNING: models missing from the price table are priced at the fallback model (' +
+      unpriced.map(([model, u]) => model + ': ' + number(u.requests) + ' requests, ' + tokens(u.input) + ' input, priced as ' + u.priced_as).join('; ') +
+      '). Refresh prices with scripts/fetch_prices.py; these USD values are not reliable.');
+    const credits = Object.entries(data.credits || {}).filter(([, c]) => c && c.balance_samples);
+    if (credits.length) notes.push('Observed credit balance spent (running-minimum decrease; stale reports from concurrent sessions ignored): ' +
+      credits.map(([account, c]) => account + ' ' + number(c.spent) + ' (' + number(c.spent_at_or_over_100) + ' at weekly ≥100%)' +
+        (c.possible_topups && c.possible_topups.length ? ', possible top-ups ' + c.possible_topups.length : '')).join(' · ') + '.');
+    notes.push('Weekly windows: resets_at values within ' + number(meta.reset_tolerance_seconds ?? 900) + ' s are one window (the CLI jitters them); an early reset starts a new window.');
     notes.forEach(note => list.append(el('li', {}, note)));
     replace('caveat-list', list);
   }

@@ -1,5 +1,5 @@
 {
- "_note": "Fills prices the public pricing page does not publish (only used when prices.json has no value for that model/context; the fetched page always wins). Long-context (>272K) rates for these models come from the account billing dashboard, 2026-09-16. Delete a model here once the page publishes it.",
+ "_note": "Fills prices the public pricing page does not publish (only used when prices.json has no value for that model/context; the fetched page always wins). Long-context (>272K) rates for these models come from the account billing dashboard, 2026-09-16. Delete a model here once the page publishes it. A model page rule (long_context_rule) fills a missing long column for the listed prefixes; an explicit long entry here or on the page wins over the rule.",
  "long_context_threshold": 272000,
  "models": {
   "gpt-6-astra": {
@@ -40,6 +40,46 @@
     "cache_write": 0.5,
     "output": 1.8
    }
+  },
+  "gpt-6.1-sol": {
+   "_source": "https://developers.openai.com/api/docs/models/<model> (2026-10-02): prompts with more than 272K input tokens are priced at 2x input and cache rates and 1.5x output for the full request",
+   "long": {
+    "input": 4,
+    "cached": 0.2,
+    "cache_write": 5.0,
+    "output": 15.0
+   }
+  },
+  "gpt-6-sol": {
+   "_source": "https://developers.openai.com/api/docs/models/<model> (2026-10-02): prompts with more than 272K input tokens are priced at 2x input and cache rates and 1.5x output for the full request",
+   "long": {
+    "input": 4,
+    "cached": 0.4,
+    "cache_write": 5.0,
+    "output": 15.0
+   }
+  },
+  "gpt-6-luna": {
+   "_source": "https://developers.openai.com/api/docs/models/<model> (2026-10-02): prompts with more than 272K input tokens are priced at 2x input and cache rates and 1.5x output for the full request",
+   "long": {
+    "input": 0.2,
+    "cached": 0.02,
+    "cache_write": 0.25,
+    "output": 0.75
+   }
+  }
+ },
+ "long_context_rule": {
+  "_source": "https://developers.openai.com/api/docs/models/<model> (checked 2026-11-07): prompts with more than 272K input tokens are priced at 2x input and cache rates and 1.5x output for the full request; gpt-5.6 long rates in the earlier fetched page and the billing dashboard follow the same 2x/1.5x rule",
+  "applies_to_prefixes": [
+   "gpt-5.6",
+   "gpt-6"
+  ],
+  "multipliers": {
+   "input": 2,
+   "cached": 2,
+   "cache_write": 2,
+   "output": 1.5
   }
  }
 }
