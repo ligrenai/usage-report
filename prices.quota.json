@@ -1,0 +1,13 @@
+{
+ "_note": "Codex subscription quota multipliers. A model with quota_multiplier N gives N x the weekly Codex quota of a standard 1x model for the same API-equivalent value, so its quota-weighted draw is raw API USD / N (quota weight = 1/N per raw API dollar). Raw API value is never changed; the weighted view is reported next to it. Edit this table when a promotion starts, ends or changes. Optional effective_from / effective_until (UTC ISO date or timestamp, inclusive / exclusive) limit an entry to a period; prefix_rules match model families (the longest matching prefix wins, an exact models entry wins over any prefix).",
+ "_source": "Published ChatGPT/Codex subscription quota multipliers (e.g. gpt-6.3-astra provides 3x Codex subscription quota versus standard 1x models)",
+ "default_multiplier": 1,
+ "models": {
+  "gpt-6.3-astra": {
+   "quota_multiplier": 3,
+   "label": "6.3 astra 3x",
+   "_note": "3x Codex subscription quota; quota-weighted draw = raw API USD / 3"
+  }
+ },
+ "prefix_rules": []
+}

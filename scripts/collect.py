@@ -38,8 +38,50 @@ def load_prices(path):
                 continue
             cols['long'] = {k: round(v * rule.get('multipliers', {}).get(k, 1.0), 6) for k, v in cols['short'].items()}
             used.append(f'{m}/long (rule)')
+        # aliases: a model the page does not publish yet, priced at a named model's rates (explicit prices win).
+        p['_aliases'] = {m: t for m, t in (o.get('aliases') or {}).items() if not m.startswith('_') and isinstance(t, str)}
+        for m, target in p['_aliases'].items():
+            if m not in p['models'] and target in p['models']:
+                p['models'][m] = json.loads(json.dumps(p['models'][target])); used.append(f'{m} = {target} (alias)')
         p['_overrides'] = os.path.basename(ov); p['_overrides_used'] = used
     return p
+
+
+def load_quota_weights(path):
+    """Quota multiplier table (prices.quota.json). Missing file = every model 1x."""
+    if not path or not os.path.exists(path):
+        return {'default_multiplier': 1, 'models': {}, 'prefix_rules': [], '_source': None, '_path': None}
+    with open(path, encoding='utf-8') as source:
+        table = json.load(source)
+    table.setdefault('default_multiplier', 1); table.setdefault('models', {}); table.setdefault('prefix_rules', [])
+    for name, entry in list(table['models'].items()) + [(r.get('prefix'), r) for r in table['prefix_rules']]:
+        value = entry.get('quota_multiplier') if isinstance(entry, dict) else None
+        if not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f'quota_multiplier must be a positive number: {name}')
+    if not isinstance(table['default_multiplier'], (int, float)) or table['default_multiplier'] <= 0:
+        raise ValueError('default_multiplier must be a positive number')
+    table['_path'] = os.path.basename(path)
+    return table
+
+
+def quota_entry(table, model, ts=None):
+    """(multiplier, entry or None) for one request; exact model beats the longest matching prefix rule."""
+    def active(entry):
+        if ts is None: return True
+        start, end = entry.get('effective_from'), entry.get('effective_until')
+        return (not start or ts >= start) and (not end or ts < end)
+    entry = table['models'].get(model)
+    if entry and active(entry):
+        return float(entry['quota_multiplier']), entry
+    rules = sorted((r for r in table['prefix_rules'] if r.get('prefix') and model.startswith(r['prefix']) and active(r)),
+                   key=lambda r: -len(r['prefix']))
+    if rules:
+        return float(rules[0]['quota_multiplier']), rules[0]
+    return float(table['default_multiplier']), None
+
+
+def quota_multiplier(table, model, ts=None):
+    return quota_entry(table, model, ts)[0]
 
 
 def load_subscription_prices(path):
@@ -70,15 +112,30 @@ def capacity_from_account_dates(windows, account_from, tz_offset_hours):
                       (parse_ts(window['first_sample_time']) + offset).date().isoformat() >= account_from[account]]
             for account, account_windows in windows.items()}
 
-def parse_extra_sessions(specs, homes):
+ARCHIVE_CANDIDATES = ('~/.codex-archive',)
+
+
+def archive_roots(candidates=None):
+    """Archive roots for --auto-archive: $USAGE_REPORT_ARCHIVE_ROOT (os.pathsep list) or ~/.codex-archive, when present."""
+    env = os.environ.get('USAGE_REPORT_ARCHIVE_ROOT')
+    names = candidates if candidates is not None else ([e for e in env.split(os.pathsep) if e] if env else ARCHIVE_CANDIDATES)
+    return [os.path.expanduser(n) for n in names if os.path.isdir(os.path.expanduser(n))]
+
+
+def parse_extra_sessions(specs, homes, auto_archive=False, archive_candidates=None):
     """--extra-sessions LABEL=DIR (repeatable) and $USAGE_REPORT_EXTRA_SESSIONS (LABEL=DIR entries separated by os.pathsep).
 
     DIR has the sessions layout YYYY/MM/DD/rollout-*.jsonl[.zst], for example an archive of older rollouts.
     A label may also be '*' with DIR containing one child per account label (DIR/<label>/sessions or DIR/<label>).
+    auto_archive adds '*=<root>' for every detected archive root (see archive_roots). A directory listed more
+    than once (explicitly and auto-detected) is scanned once, and the provider reads a rollout found both live
+    and archived once (live copy wins), so archives never double count.
     """
     entries = list(specs or [])
     env = os.environ.get('USAGE_REPORT_EXTRA_SESSIONS')
     if env: entries += [e for e in env.split(os.pathsep) if e]
+    if auto_archive:
+        entries += ['*=' + root for root in archive_roots(archive_candidates)]
     extra = collections.defaultdict(list)
     for entry in entries:
         if '=' not in entry: raise ValueError(f'extra sessions entry needs LABEL=DIR: {entry}')
@@ -89,7 +146,8 @@ def parse_extra_sessions(specs, homes):
             d = path
             if label == '*':
                 d = os.path.join(path, acc, 'sessions') if os.path.isdir(os.path.join(path, acc, 'sessions')) else os.path.join(path, acc)
-            if os.path.isdir(d): extra[acc].append(d)
+            if os.path.isdir(d) and os.path.realpath(d) not in {os.path.realpath(x) for x in extra[acc]}:
+                extra[acc].append(d)
     return dict(extra)
 
 def collect(args):
@@ -106,7 +164,12 @@ def collect(args):
     if args.home: homes = prov.parse_homes(args.home)
     elif args.accounts_root: homes = prov.expand_root(args.accounts_root, args.accounts)
     else: homes = prov.default_homes(args)
-    extra_sessions = parse_extra_sessions(getattr(args, 'extra_sessions', None), homes)
+    extra_sessions = parse_extra_sessions(getattr(args, 'extra_sessions', None), homes,
+                                          auto_archive=getattr(args, 'auto_archive', False))
+    quota_path = getattr(args, 'quota_weights', None)
+    if quota_path is None:
+        quota_path = os.path.join(os.path.dirname(os.path.abspath(args.prices)), 'prices.quota.json')
+    quota_table = load_quota_weights(quota_path)
     quota_details = collections.defaultdict(list)
     limit_counts = collections.defaultdict(collections.Counter); reached_counts = collections.defaultdict(collections.Counter)
     credit_flags = collections.defaultdict(collections.Counter); balance_stream = collections.defaultdict(list)
@@ -143,7 +206,10 @@ def collect(args):
                        limits.get('rate_limit_reached_type') or limits.get('rateLimitReachedType'))
             quota_details[account].append((ts, int(value['resets_at']),
                                            reached == 'rate_limit_reached', balance))
-    recs, series = prov.scan(homes, quota_callback=receive_quota, extra_sessions=extra_sessions)
+    session_stats = []
+    import inspect
+    scan_options = ({'session_stats': session_stats} if 'session_stats' in inspect.signature(prov.scan).parameters else {})
+    recs, series = prov.scan(homes, quota_callback=receive_quota, extra_sessions=extra_sessions, **scan_options)
     # One window per reset: resets_at jitters by seconds to minutes between samples of the same window.
     canonical = {acc: cluster_resets([int(x[2]) for x in series.get(acc, [])] + [x[1] for x in quota_details[acc]])
                  for acc in homes}
@@ -161,7 +227,9 @@ def collect(args):
     def cost(model, cls, i, c, o):
         p = price(model, cls); return (i - c) / 1e6 * p.get('input', 0) + c / 1e6 * p.get('cached', 0) + o / 1e6 * p.get('output', 0)
     def subscription_model(model):
-        return subscription['models'].get(model) or subscription['models'][subscription['fallback_model']]
+        alias = prices.get('_aliases', {}).get(model)
+        return (subscription['models'].get(model) or subscription['models'].get(alias)
+                or subscription['models'][subscription['fallback_model']])
     def credit_cost(model, i, c, o):
         p = subscription_model(model).get('standard', {})
         return (i - c) / 1e6 * p.get('input', 0) + c / 1e6 * p.get('cached', 0) + o / 1e6 * p.get('output', 0)
@@ -169,7 +237,7 @@ def collect(args):
         return float(subscription_model(model).get('fast_multiplier', 1.0))
     def api_reference_cost(model, i, c, o):
         """Price subscription usage at the current API Standard reference rates."""
-        p = subscription.get('_api_reference_prices', {}).get(model)
+        p = subscription.get('_api_reference_prices', {}).get(model) or subscription.get('_api_reference_prices', {}).get(prices.get('_aliases', {}).get(model))
         if not p:
             current = price(model, 'short')
             p = {field: current.get(field, 0) for field in ('input', 'cached', 'output')}
@@ -178,15 +246,21 @@ def collect(args):
         return {'input': 0, 'cached': 0, 'output': 0, 'requests': 0, 'usd': 0.0, 'usd_standard': 0.0,
                 'credits_standard': 0.0, 'credits': 0.0, 'credits_fast': 0.0, 'api_usd_from_credits': 0.0,
                 'billable_uncached': 0.0, 'billable_cached': 0.0, 'billable_output': 0.0,
+                'usd_quota_weighted': 0.0, 'credits_quota_weighted': 0.0, 'quota_boosted_requests': 0,
                 'fast_requests': 0, 'standard_requests': 0, 'unknown_requests': 0}
     for _ts, _acc, _model, _i, _c, _o, *_rest in recs:
         note_unpriced(_model, _i, _o)
-    def add_metrics(target, model, cls, i, c, o, tier):
+    def add_metrics(target, model, cls, i, c, o, tier, ts=None):
         base_credits = credit_cost(model, i, c, o)
         multiplier = fast_multiplier(model) if tier == 'fast' else 1.0
         consumed_credits = base_credits * multiplier
+        usd = cost(model, cls, i, c, o)
+        # Quota weighting: a model granting N x the Codex quota draws usd / N of a 1x quota (raw usd unchanged).
+        boost = quota_multiplier(quota_table, model, ts)
         target['input'] += i; target['cached'] += c; target['output'] += o; target['requests'] += 1
-        target['usd'] += cost(model, cls, i, c, o); target['usd_standard'] += cost(model, 'short', i, c, o)
+        target['usd'] += usd; target['usd_standard'] += cost(model, 'short', i, c, o)
+        target['usd_quota_weighted'] += usd / boost; target['credits_quota_weighted'] += consumed_credits / boost
+        target['quota_boosted_requests'] += 1 if boost != 1 else 0
         target['credits_standard'] += base_credits; target['credits'] += consumed_credits
         target['credits_fast'] += consumed_credits if tier == 'fast' else 0.0
         target['api_usd_from_credits'] += api_reference_cost(model, i, c, o) * multiplier
@@ -195,12 +269,12 @@ def collect(args):
         ps, pl = price(model, 'short'), price(model, cls)
         w = lambda f: (pl.get(f, 0) / ps.get(f)) if ps.get(f) else 1.0
         target['billable_uncached'] += (i - c) * w('input'); target['billable_cached'] += c * w('cached'); target['billable_output'] += o * w('output')
-    def add(bucket, model, cls, i, c, o, tier):
+    def add(bucket, model, cls, i, c, o, tier, ts=None):
         key = model if cls == 'short' else f'{model}[1m]'
         b = bucket.setdefault(key, {'model': model, 'context': cls, **empty_metrics()})
-        add_metrics(b, model, cls, i, c, o, tier)
+        add_metrics(b, model, cls, i, c, o, tier, ts)
         tiers = bucket.setdefault('_service_tiers', {})
-        add_metrics(tiers.setdefault(tier, empty_metrics()), model, cls, i, c, o, tier)
+        add_metrics(tiers.setdefault(tier, empty_metrics()), model, cls, i, c, o, tier, ts)
     acc_from = dict(s.split('=', 1) for s in (args.account_from or []))
     daily = collections.defaultdict(dict); hourly = collections.defaultdict(dict)
     tier_counts = collections.Counter()
@@ -210,8 +284,8 @@ def collect(args):
         if d < since or d > until or (acc in acc_from and d < acc_from[acc]): continue
         tier_counts[tier] += 1
         tier_source_counts[tier_source] += 1
-        add(daily[d].setdefault(acc, {}), model, 'long' if size > TH else 'short', i, c, o, tier)
-        add(hourly[parse_ts(ts).strftime('%Y-%m-%dT%H:00Z')].setdefault(acc, {}), model, 'long' if size > TH else 'short', i, c, o, tier)
+        add(daily[d].setdefault(acc, {}), model, 'long' if size > TH else 'short', i, c, o, tier, ts)
+        add(hourly[parse_ts(ts).strftime('%Y-%m-%dT%H:00Z')].setdefault(acc, {}), model, 'long' if size > TH else 'short', i, c, o, tier, ts)
     daily_pct = collections.defaultdict(lambda: collections.defaultdict(float)); hourly_pct = collections.defaultdict(lambda: collections.defaultdict(float))
     for acc, s in series.items():
         counts = collections.Counter(x[2] for x in s)
@@ -243,7 +317,7 @@ def collect(args):
     def funded_metrics(records):
         by = {}
         for ts, acc, model, i, c, o, size, tier, tier_source in records:
-            add(by, model, 'long' if size > TH else 'short', i, c, o, tier)
+            add(by, model, 'long' if size > TH else 'short', i, c, o, tier, ts)
         return dict(totals(by), by_model=by)
     for acc in homes:
         balance_stream[acc].sort(key=lambda item: item[0])
@@ -311,7 +385,7 @@ def collect(args):
                       'first_over_limit_balance': balances[0][1] if balances else None,
                       'last_over_limit_balance': balances[-1][1] if balances else None,
                       'per_1_percent': {field: quota[field] / consumed if consumed else None
-                                        for field in ('input', 'cached', 'output', 'usd', 'credits')}}
+                                        for field in ('input', 'cached', 'output', 'usd', 'usd_quota_weighted', 'credits')}}
             account_windows.append(window)
             if reasons or (cycle_since and d1.strftime('%Y-%m-%d') < cycle_since) or (cycle_until and d0.strftime('%Y-%m-%d') > cycle_until): continue
             cycle = {'account': acc, 'plan': plan, 'start': d0.strftime('%Y-%m-%d %H:%M'),
@@ -321,9 +395,9 @@ def collect(args):
                      'start_pct': seg[0][1], 'peak_pct': peak, 'end_pct': seg[-1][1],
                      'consumed_pct': round(consumed, 1), 'complete': peak >= args.complete_pct,
                      'by_model': quota['by_model'], 'resets_at_utc': datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).strftime('%Y-%m-%d %H:%M')}
-            for field in ('input', 'output', 'usd', 'usd_standard', 'credits', 'credits_standard', 'credits_fast', 'api_usd_from_credits'):
+            for field in ('input', 'output', 'usd', 'usd_standard', 'usd_quota_weighted', 'credits', 'credits_standard', 'credits_fast', 'api_usd_from_credits'):
                 cycle[field] = round(quota[field], 2)
-            for field in ('usd', 'usd_standard', 'credits', 'api_usd_from_credits'):
+            for field in ('usd', 'usd_standard', 'usd_quota_weighted', 'credits', 'api_usd_from_credits'):
                 cycle[field + '_per_pct'] = round(quota[field] / consumed, 2) if consumed else None
             cycles.append(cycle)
         account_windows.sort(key=lambda window: window['resets_at'])
@@ -399,6 +473,35 @@ def collect(args):
     if unpriced:
         print('WARNING unpriced models (priced at fallback ' + prices['fallback_model'] + '): ' +
               ', '.join(f"{m} requests={u['requests']} input={u['input']} output={u['output']}" for m, u in sorted(unpriced.items())), file=sys.stderr)
+    # Top sessions (rollouts) by raw API value within the daily range; every record already de-duplicated by the provider.
+    sessions = []
+    for stat in session_stats:
+        acc = stat['account']; by = {}; first = last = None
+        for ts, _acc, model, i, c, o, size, tier, *_ in stat['records']:
+            d = (parse_ts(ts) + tz).strftime('%Y-%m-%d')
+            if d < since or d > until or (acc in acc_from and d < acc_from[acc]): continue
+            add(by, model, 'long' if size > TH else 'short', i, c, o, tier, ts)
+            first = ts if first is None or ts < first else first; last = ts if last is None or ts > last else last
+        if first is None: continue
+        total = totals(by)
+        models = {k: {'usd': round(v['usd'], 4), 'usd_quota_weighted': round(v['usd_quota_weighted'], 4), 'requests': v['requests'],
+                      'input': v['input'], 'cached': v['cached'], 'output': v['output']}
+                  for k, v in by.items() if not k.startswith('_')}
+        sessions.append({'account': acc, 'session_id': stat.get('session_id'), 'rollout': stat.get('rollout'),
+                         'archived': bool(stat.get('archived')), 'forked': bool(stat.get('forked_from_id')),
+                         'start_utc': first, 'end_utc': last,
+                         'hours': round((parse_ts(last) - parse_ts(first)).total_seconds() / 3600, 2),
+                         **{f: (round(total[f], 4) if isinstance(total[f], float) else total[f])
+                            for f in ('input', 'cached', 'output', 'requests', 'usd', 'usd_quota_weighted', 'credits', 'credits_fast', 'fast_requests', 'quota_boosted_requests')},
+                         'models': models})
+    session_count = len(sessions)
+    sessions.sort(key=lambda s: -s['usd'])
+    sessions = sessions[:max(0, getattr(args, 'top_sessions', 200))]
+    quota_meta = {'source': quota_table.get('_source'), 'file': quota_table.get('_path'),
+                  'default_multiplier': quota_table['default_multiplier'],
+                  'models': {m: {k: v for k, v in e.items() if not k.startswith('_')} for m, e in quota_table['models'].items()},
+                  'prefix_rules': [{k: v for k, v in r.items() if not k.startswith('_')} for r in quota_table['prefix_rules']],
+                  'observed': {m: quota_multiplier(quota_table, m) for m in sorted({r[2] for r in recs})}}
     out = {'weekly_windows': weekly_windows, 'credits': credits_summary, 'account_comparison': account_comparison, 'meta': {'provider': args.provider, 'generated': (datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + tz).strftime('%Y-%m-%d %H:%M'),
                     'generated_utc': datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None).strftime('%Y-%m-%dT%H:%MZ'), 'tz_offset_hours': args.tz,
                     'accounts': sorted(homes), 'homes': ({k: '<redacted>' for k in homes} if args.redact_homes else homes), 'plans': plans, 'since': since, 'until': until, 'cycle_since': cycle_since, 'windows': getattr(args, 'windows', 5), 'baseline_account': baseline, 'account_from': acc_from,
@@ -406,6 +509,9 @@ def collect(args):
                     'prices_overrides': prices.get('_overrides'), 'prices_overrides_used': prices.get('_overrides_used'), 'complete_pct': args.complete_pct,
                     'unpriced_models': {m: dict(u, priced_as=prices['fallback_model']) for m, u in sorted(unpriced.items())},
                     'reset_tolerance_seconds': 900, 'extra_session_roots': {a: len(v) for a, v in extra_sessions.items()},
+                    'auto_archive': bool(getattr(args, 'auto_archive', False)),
+                    'quota_weights': quota_meta, 'sessions_total': session_count, 'sessions_listed': len(sessions),
+                    'price_aliases': prices.get('_aliases', {}),
                     'subscription_prices': subscription['models'], 'subscription_prices_source': subscription.get('_source'), 'subscription_prices_fetched_at': subscription.get('_fetched_at'),
                     'credits_per_api_usd': subscription['_credits_per_api_usd'], 'api_equivalent_basis': subscription.get('_api_equivalent_basis', 'current_api_price'),
                     'api_reference_prices': subscription.get('_api_reference_prices', {}), 'api_reference_note': subscription.get('_api_reference_note'),
@@ -426,10 +532,12 @@ def collect(args):
                               'api_usd_from_credits = subscription credits mapped to the current API Standard reference prices, with the observed subscription Fast multiplier; this is approximate, not an official subscription billing rule or subscription money paid',
                               'service_tier is read directly when present, otherwise inferred from thread_settings_applied; unknown tiers are priced at standard speed',
                               'billable_* = tokens weighted by long price / short price per token type for [1m] buckets (weight 1 for short buckets); use these for token charts that should follow the pricing rule',
-                              'plan = ChatGPT plan_type reported by the CLI for that account/cycle (plus, pro, prolite, promax); quota sizes differ per plan']},
+                              'plan = ChatGPT plan_type reported by the CLI for that account/cycle (plus, pro, prolite, promax); quota sizes differ per plan',
+                              'usd_quota_weighted = usd / quota_multiplier (meta.quota_weights, prices.quota.json): a model that grants N x the Codex subscription quota (gpt-6.3-astra: 3x) draws 1/N of a standard 1x quota per raw API dollar; usd stays the raw API-equivalent value; credits_quota_weighted applies the same factor to credits; quota_boosted_requests counts requests with a multiplier other than 1',
+                              'sessions = top rollouts by raw API value inside since..until (records after provider de-duplication; live and archived copies of one rollout are read once)']},
            'summary': {'per_model_full_window': summary, 'per_era_full_window': eras, 'method': 'complete cycles (peak >= complete_pct, consumed >= 50 pts) whose top base model holds >= 75 % of input tokens; each window scaled to 100 %'},
            'daily': {d: daily[d] for d in sorted(daily)}, 'hourly': {h: hourly[h] for h in sorted(hourly)}, 'cycles': cycles,
-           'current': current, 'capacity': plan_capacity}
+           'current': current, 'capacity': plan_capacity, 'sessions': sessions}
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, 'usage.json'), 'w', encoding='utf-8') as target:
         json.dump(out, target, indent=1, ensure_ascii=False)
@@ -455,6 +563,9 @@ def main():
     ap.add_argument('--redact-homes', action='store_true', help='do not write the home directory paths into usage.json (for a report you will publish)')
     ap.add_argument('--era-split', default=None, metavar='YYYY-MM-DD', help='also summarise complete windows before/after this date (by window start)')
     ap.add_argument('--extra-sessions', nargs='*', metavar='LABEL=DIR', help='extra session roots per account (YYYY/MM/DD/rollout-*.jsonl or .jsonl.zst, e.g. an archive); LABEL * = DIR/<account>[/sessions]; also $USAGE_REPORT_EXTRA_SESSIONS')
+    ap.add_argument('--auto-archive', action='store_true', help='also scan detected archive roots as *=DIR: $USAGE_REPORT_ARCHIVE_ROOT or ~/.codex-archive (read once even if also given with --extra-sessions)')
+    ap.add_argument('--quota-weights', default=None, metavar='JSON', help='quota multiplier table (default: prices.quota.json next to --prices)')
+    ap.add_argument('--top-sessions', type=int, default=200, help='number of top sessions (rollouts) by API value to keep (default 200)')
     ap.add_argument('--min-samples', type=int, default=20); ap.add_argument('--min-tokens', type=int, default=20_000_000)
     args = ap.parse_args()
     if args.windows < 1: ap.error('--windows must be positive')

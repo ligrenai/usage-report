@@ -161,8 +161,9 @@ def _replayed_legacy_prefix(child, parent):
     # first request. Real copied histories contain a contiguous run.
     return best if best >= 2 else 0
 
-def scan(homes, files=None, include_effort=False, quota_callback=None, extra_sessions=None):
-    return _scan(homes, files, include_effort, quota_callback, extra_sessions=extra_sessions)
+def scan(homes, files=None, include_effort=False, quota_callback=None, extra_sessions=None, session_stats=None):
+    """(records, weekly samples). session_stats, when a list, receives one entry per rollout with its kept records."""
+    return _scan(homes, files, include_effort, quota_callback, extra_sessions=extra_sessions, session_stats=session_stats)
 
 
 def _rollout_paths(home, extra_dirs):
@@ -210,7 +211,207 @@ def _read_lines(path):
                 raise ValueError(f'zstd could not decompress {path}')
 
 
-def _scan(homes, files=None, include_effort=False, quota_callback=None, session_root=None, extra_sessions=None):
+def _parse_rollout(task):
+    """Parse one rollout without cross-file state; _scan replays the results in file order.
+
+    Returns the file's legacy/usage records, quota callbacks and weekly samples so that the
+    ordered replay produces exactly what the former single-pass loop produced.
+    """
+    f, acc, include_effort, extra_dirs, permitted_roots, live_root, want_quota = task
+    if not os.path.lexists(f):
+        # Moved to an extra root (for example archived) between discovery and this read: use that copy.
+        f = _moved_copy(f, extra_dirs) or f
+    if os.path.islink(f) or not os.path.isfile(f):
+        raise ValueError(f'not a regular rollout file: {f}')
+    resolved = os.path.realpath(f)
+    if not any(os.path.commonpath((root, resolved)) == root for root in permitted_roots):
+        raise ValueError(f'rollout file outside sessions: {f}')
+    quota_events = []; series_samples = []; usage_ids = []
+    model = '?'; first_model = '?'; prev = None; effort = '?'
+    session_ids = set(); primary_session_id = None; forked_from_id = None
+    active_tier = None
+    legacy = []; legacy_by_tier = defaultdict(list); usage_records = []
+    rows = []
+    try:
+        lines = list(_read_lines(f))
+    except FileNotFoundError:
+        # Moved to an extra root after the checks above: read that copy instead.
+        moved = _moved_copy(f, extra_dirs)
+        if not moved:
+            raise
+        lines = list(_read_lines(moved))
+    for raw_line in lines:
+        try: j = json.loads(raw_line)
+        except Exception: continue
+        rows.append(j)
+    outer_stamps = {j.get('timestamp') for j in rows if j.get('type') != 'session_meta' and j.get('timestamp')}
+    stale_file = len(outer_stamps) == 1 and len(rows) > 1
+
+    turn_starts = {}
+    for j in rows:
+        p = j.get('payload') or {}
+        if j.get('type') == 'event_msg' and p.get('type') == 'task_started':
+            turn_id = p.get('turn_id')
+            started_at = _parse_timestamp(p.get('started_at'))
+            if turn_id and started_at:
+                turn_starts[turn_id] = started_at
+
+    # A normal long-lived session can contain many turns whose legacy
+    # token_count events have no turn_id. Its outer timestamps are the
+    # only usable event timeline and must stay intact. Forked or
+    # single-turn files retain the stale-timestamp repair for copied
+    # rollout events and the existing regression case.
+    declared_fork = next(
+        (p.get('forked_from_id') for j in rows
+         if j.get('type') == 'session_meta'
+         for p in [j.get('payload') or {}]
+         if p.get('forked_from_id')),
+        None,
+    )
+    allow_retime = bool(declared_fork) or len(turn_starts) == 1
+    # A fork copies the parent's quota observations along with its
+    # legacy stream. Keep those rate-limit samples on their outer
+    # event timeline; moving them to an inherited task start can move
+    # the weekly reset days earlier and create a false cycle boundary.
+    allow_retime_rate = len(turn_starts) == 1 and not declared_fork
+
+    active_turn = None
+    for j in rows:
+        typ = j.get('type'); p = j.get('payload') or {}
+        if typ == 'session_meta':
+            # A forked file can append copied parent metadata after its own
+            # metadata. Preserve the first fork marker and child id.
+            if primary_session_id is None:
+                primary_session_id = p.get('id') or p.get('session_id')
+            for key in ('id', 'session_id'):
+                if p.get(key):
+                    session_ids.add(p[key])
+            if forked_from_id is None and p.get('forked_from_id'):
+                forked_from_id = p['forked_from_id']
+            continue
+        if typ == 'event_msg' and p.get('type') == 'task_started':
+            active_turn = p.get('turn_id') or active_turn
+            continue
+        if typ == 'event_msg' and p.get('type') == 'thread_settings_applied':
+            settings = p.get('thread_settings') or {}
+            tier = _service_tier(settings.get('service_tier'))
+            if tier:
+                active_tier = tier
+            continue
+        if typ == 'turn_context':
+            candidate = p.get('model') or '?'
+            if candidate != '?':
+                if first_model == '?': first_model = candidate
+                model = candidate
+            effort = p.get('effort') or effort
+            continue
+        turn_id = p.get('turn_id') or active_turn
+        turn_start = turn_starts.get(turn_id)
+        if not turn_start and len(turn_starts) == 1:
+            turn_start = next(iter(turn_starts.values()))
+        timestamp = _effective_timestamp(j.get('timestamp'), turn_start, allow_retime, stale_file)
+        if typ == 'event_msg' and p.get('type') == 'token_count':
+            rate_timestamp = _effective_timestamp(
+                j.get('timestamp'), turn_start, allow_retime_rate, stale_file,
+            )
+            if want_quota:
+                quota_events.append((rate_timestamp, p.get('rate_limits') or {}))
+            limit_id = (p.get('rate_limits') or {}).get('limit_id')
+            for k in ('primary', 'secondary') if limit_id in (None, '', 'codex') else ():
+                # Other limit ids (for example "premium") are separate meters, not the weekly Codex quota.
+                rl = (p.get('rate_limits') or {}).get(k)
+                if rl and rl.get('used_percent') is not None and (rl.get('window_minutes') or 0) >= 10000 and rl.get('resets_at'):
+                    series_samples.append((rate_timestamp, float(rl['used_percent']), int(rl['resets_at']), (p.get('rate_limits') or {}).get('plan_type') or '?'))
+            info = p.get('info') or {}; total = info.get('total_token_usage')
+            if not total: continue
+            cur = _usage_tuple(total)
+            last = info.get('last_token_usage')
+            last_present = _has_usage_fields(last)
+            last_usage = _usage_tuple(last)
+            if prev is None:
+                # A forked/resumed rollout often starts with an inherited total.
+                # The first event's last usage is the only new work we can attribute.
+                delta = last_usage if last_present else cur
+            elif any(cur[i] < prev[i] for i in range(3)):
+                # A reset starts a new cumulative segment; do not emit a negative delta.
+                delta = last_usage if last_present else cur
+            else:
+                delta = tuple(cur[i] - prev[i] for i in range(3))
+            prev = cur
+            i, c, o = delta
+            if i > 0 or o > 0:
+                size = int(last_usage[0] or i) if last_present else i
+                tier = _direct_service_tier(p) or active_tier or 'unknown'
+                source = 'direct' if _direct_service_tier(p) else ('timeline' if active_tier else 'unknown')
+                record = (timestamp, acc, model, i, c, o, size, tier, source)
+                if include_effort: record += (effort,)
+                legacy.append(record)
+                legacy_by_tier[tier].append(record)
+            continue
+        if typ == 'token_usage_record':
+            # A forked child can replay the parent's reliable usage records with a new
+            # timestamp. response_id is the stable request identity; the ordered replay in
+            # _scan drops ids already seen in an earlier file (or earlier in this file).
+            response_id = p.get('response_id')
+            u = p.get('usage') or {}
+            input_tokens = int(u.get('input_tokens') or 0)
+            cached_input_tokens = int(u.get('cached_input_tokens') or 0)
+            output_tokens = int(u.get('output_tokens') or 0)
+            tier = _direct_service_tier(p) or active_tier or 'unknown'
+            source = 'direct' if _direct_service_tier(p) else ('timeline' if active_tier else 'unknown')
+            record = (timestamp, acc, model, input_tokens, cached_input_tokens, output_tokens, input_tokens, tier, source)
+            if include_effort: record += (effort,)
+            usage_records.append(record); usage_ids.append(response_id)
+    legacy = _fill_unknown_model(legacy, first_model)
+    usage_records = _fill_unknown_model(usage_records, first_model)
+    return {
+        'rollout': os.path.basename(f)[:-4] if f.endswith('.zst') else os.path.basename(f),
+        'archived': not os.path.realpath(f).startswith(live_root + os.sep),
+        'session_ids': session_ids, 'quota_events': quota_events, 'series': series_samples,
+        'usage_ids': usage_ids,
+        'legacy': legacy,
+        'legacy_by_tier': legacy_by_tier,
+        'first_model': first_model,
+        'usage_records': usage_records,
+        'primary_session_id': primary_session_id,
+        'forked_from_id': forked_from_id,
+    }
+
+
+def _workers(count):
+    """Worker processes for a scan: $USAGE_REPORT_WORKERS, else sequential below 64 files and up to 12 above."""
+    env = os.environ.get('USAGE_REPORT_WORKERS')
+    if env:
+        try: return max(1, int(env))
+        except ValueError: pass
+    if count < 64: return 1
+    return max(1, min(12, (os.cpu_count() or 2) - 1))
+
+
+def _parsed_in_order(tasks):
+    """Yield _parse_rollout results in task order; large scans fan out over forked processes."""
+    workers = _workers(len(tasks))
+    context = None
+    if workers > 1:
+        import multiprocessing
+        try: context = multiprocessing.get_context('fork')
+        except ValueError: context = None
+    if context is None:
+        for task in tasks:
+            yield _parse_rollout(task)
+        return
+    # Forked workers share the parent's records copy-on-write; objects frozen before the fork are
+    # skipped by the children's garbage collector, so those pages are not copied into every worker.
+    import gc
+    gc.freeze()
+    try:
+        with context.Pool(workers) as pool:
+            yield from pool.imap(_parse_rollout, tasks, chunksize=8)
+    finally:
+        gc.unfreeze()
+
+
+def _scan(homes, files=None, include_effort=False, quota_callback=None, session_root=None, extra_sessions=None, session_stats=None):
     recs = []; series = {}; seen_usage_ids = set(); seen_legacy_segments = set()
     for acc, home in homes.items():
         series.setdefault(acc, [])
@@ -221,168 +422,27 @@ def _scan(homes, files=None, include_effort=False, quota_callback=None, session_
         permitted_roots = ([os.path.realpath(session_root)] if session_root is not None
                            else [os.path.join(os.path.realpath(home), 'sessions')])
         permitted_roots += [os.path.realpath(d) for d in extra_dirs]
-        for f in sorted(paths, key=lambda path: os.path.basename(path)):
-            if not os.path.lexists(f):
-                # Moved to an extra root (for example archived) between discovery and this read: use that copy.
-                f = _moved_copy(f, extra_dirs) or f
-            if os.path.islink(f) or not os.path.isfile(f):
-                raise ValueError(f'not a regular rollout file: {f}')
-            resolved = os.path.realpath(f)
-            if not any(os.path.commonpath((root, resolved)) == root for root in permitted_roots):
-                raise ValueError(f'rollout file outside sessions: {f}')
-            model = '?'; first_model = '?'; prev = None; effort = '?'
-            session_ids = set(); primary_session_id = None; forked_from_id = None
-            active_tier = None
-            legacy = []; legacy_by_tier = defaultdict(list); usage_records = []
-            rows = []
-            try:
-                lines = list(_read_lines(f))
-            except FileNotFoundError:
-                # Moved to an extra root after the checks above: read that copy instead.
-                moved = _moved_copy(f, extra_dirs)
-                if not moved:
-                    raise
-                lines = list(_read_lines(moved))
-            for raw_line in lines:
-                try: j = json.loads(raw_line)
-                except Exception: continue
-                rows.append(j)
-            outer_stamps = {j.get('timestamp') for j in rows if j.get('type') != 'session_meta' and j.get('timestamp')}
-            stale_file = len(outer_stamps) == 1 and len(rows) > 1
-
-            turn_starts = {}
-            for j in rows:
-                p = j.get('payload') or {}
-                if j.get('type') == 'event_msg' and p.get('type') == 'task_started':
-                    turn_id = p.get('turn_id')
-                    started_at = _parse_timestamp(p.get('started_at'))
-                    if turn_id and started_at:
-                        turn_starts[turn_id] = started_at
-
-            # A normal long-lived session can contain many turns whose legacy
-            # token_count events have no turn_id. Its outer timestamps are the
-            # only usable event timeline and must stay intact. Forked or
-            # single-turn files retain the stale-timestamp repair for copied
-            # rollout events and the existing regression case.
-            declared_fork = next(
-                (p.get('forked_from_id') for j in rows
-                 if j.get('type') == 'session_meta'
-                 for p in [j.get('payload') or {}]
-                 if p.get('forked_from_id')),
-                None,
-            )
-            allow_retime = bool(declared_fork) or len(turn_starts) == 1
-            # A fork copies the parent's quota observations along with its
-            # legacy stream. Keep those rate-limit samples on their outer
-            # event timeline; moving them to an inherited task start can move
-            # the weekly reset days earlier and create a false cycle boundary.
-            allow_retime_rate = len(turn_starts) == 1 and not declared_fork
-
-            active_turn = None
-            for j in rows:
-                typ = j.get('type'); p = j.get('payload') or {}
-                if typ == 'session_meta':
-                    # A forked file can append copied parent metadata after its own
-                    # metadata. Preserve the first fork marker and child id.
-                    if primary_session_id is None:
-                        primary_session_id = p.get('id') or p.get('session_id')
-                    for key in ('id', 'session_id'):
-                        if p.get(key):
-                            session_ids.add(p[key])
-                    if forked_from_id is None and p.get('forked_from_id'):
-                        forked_from_id = p['forked_from_id']
-                    continue
-                if typ == 'event_msg' and p.get('type') == 'task_started':
-                    active_turn = p.get('turn_id') or active_turn
-                    continue
-                if typ == 'event_msg' and p.get('type') == 'thread_settings_applied':
-                    settings = p.get('thread_settings') or {}
-                    tier = _service_tier(settings.get('service_tier'))
-                    if tier:
-                        active_tier = tier
-                    continue
-                if typ == 'turn_context':
-                    candidate = p.get('model') or '?'
-                    if candidate != '?':
-                        if first_model == '?': first_model = candidate
-                        model = candidate
-                    effort = p.get('effort') or effort
-                    continue
-                turn_id = p.get('turn_id') or active_turn
-                turn_start = turn_starts.get(turn_id)
-                if not turn_start and len(turn_starts) == 1:
-                    turn_start = next(iter(turn_starts.values()))
-                timestamp = _effective_timestamp(j.get('timestamp'), turn_start, allow_retime, stale_file)
-                if typ == 'event_msg' and p.get('type') == 'token_count':
-                    rate_timestamp = _effective_timestamp(
-                        j.get('timestamp'), turn_start, allow_retime_rate, stale_file,
-                    )
-                    if quota_callback:
-                        quota_callback(acc, rate_timestamp, p.get('rate_limits') or {})
-                    limit_id = (p.get('rate_limits') or {}).get('limit_id')
-                    for k in ('primary', 'secondary') if limit_id in (None, '', 'codex') else ():
-                        # Other limit ids (for example "premium") are separate meters, not the weekly Codex quota.
-                        rl = (p.get('rate_limits') or {}).get(k)
-                        if rl and rl.get('used_percent') is not None and (rl.get('window_minutes') or 0) >= 10000 and rl.get('resets_at'):
-                            series[acc].append((rate_timestamp, float(rl['used_percent']), int(rl['resets_at']), (p.get('rate_limits') or {}).get('plan_type') or '?'))
-                    info = p.get('info') or {}; total = info.get('total_token_usage')
-                    if not total: continue
-                    cur = _usage_tuple(total)
-                    last = info.get('last_token_usage')
-                    last_present = _has_usage_fields(last)
-                    last_usage = _usage_tuple(last)
-                    if prev is None:
-                        # A forked/resumed rollout often starts with an inherited total.
-                        # The first event's last usage is the only new work we can attribute.
-                        delta = last_usage if last_present else cur
-                    elif any(cur[i] < prev[i] for i in range(3)):
-                        # A reset starts a new cumulative segment; do not emit a negative delta.
-                        delta = last_usage if last_present else cur
-                    else:
-                        delta = tuple(cur[i] - prev[i] for i in range(3))
-                    prev = cur
-                    i, c, o = delta
-                    if i > 0 or o > 0:
-                        size = int(last_usage[0] or i) if last_present else i
-                        tier = _direct_service_tier(p) or active_tier or 'unknown'
-                        source = 'direct' if _direct_service_tier(p) else ('timeline' if active_tier else 'unknown')
-                        record = (timestamp, acc, model, i, c, o, size, tier, source)
-                        if include_effort: record += (effort,)
-                        legacy.append(record)
-                        legacy_by_tier[tier].append(record)
-                    continue
-                if typ == 'token_usage_record':
-                    response_id = p.get('response_id')
-                    if response_id:
-                        # A forked child can replay the parent's reliable usage records
-                        # with a new timestamp. response_id is the stable request identity.
-                        if response_id in seen_usage_ids:
-                            continue
-                        seen_usage_ids.add(response_id)
-                    u = p.get('usage') or {}
-                    input_tokens = int(u.get('input_tokens') or 0)
-                    cached_input_tokens = int(u.get('cached_input_tokens') or 0)
-                    output_tokens = int(u.get('output_tokens') or 0)
-                    tier = _direct_service_tier(p) or active_tier or 'unknown'
-                    source = 'direct' if _direct_service_tier(p) else ('timeline' if active_tier else 'unknown')
-                    record = (timestamp, acc, model, input_tokens, cached_input_tokens, output_tokens, input_tokens, tier, source)
-                    if include_effort: record += (effort,)
-                    usage_records.append(record)
-            legacy = _fill_unknown_model(legacy, first_model)
-            usage_records = _fill_unknown_model(usage_records, first_model)
-            parsed = {
-                'legacy': legacy,
-                'legacy_by_tier': legacy_by_tier,
-                'first_model': first_model,
-                'usage_records': usage_records,
-                'primary_session_id': primary_session_id,
-                'forked_from_id': forked_from_id,
-            }
+        live_root = os.path.join(os.path.realpath(home), 'sessions')
+        tasks = [(f, acc, include_effort, extra_dirs, permitted_roots, live_root, quota_callback is not None)
+                 for f in sorted(paths, key=lambda path: os.path.basename(path))]
+        for parsed in _parsed_in_order(tasks):
+            for rate_timestamp, limits in parsed.pop('quota_events'):
+                quota_callback(acc, rate_timestamp, limits)
+            series[acc].extend(parsed.pop('series'))
+            kept = []
+            for response_id, record in zip(parsed.pop('usage_ids'), parsed['usage_records']):
+                if response_id:
+                    if response_id in seen_usage_ids:
+                        continue
+                    seen_usage_ids.add(response_id)
+                kept.append(record)
+            parsed['usage_records'] = kept
             parsed_files.append(parsed)
-            for session_id in session_ids:
+            for session_id in parsed.pop('session_ids'):
                 session_index.setdefault(session_id, []).append(parsed)
 
         for parsed in parsed_files:
+            before = len(recs)
             legacy = parsed['legacy']
             usage_records = parsed['usage_records']
             if usage_records:
@@ -428,5 +488,9 @@ def _scan(homes, files=None, include_effort=False, quota_callback=None, session_
                             kept.extend(events)
                         legacy = kept
                 recs.extend(legacy)
+            if session_stats is not None and len(recs) > before:
+                session_stats.append({'account': acc, 'session_id': parsed['primary_session_id'],
+                                      'forked_from_id': parsed['forked_from_id'], 'rollout': parsed['rollout'],
+                                      'archived': parsed['archived'], 'records': recs[before:]})
     recs.sort()
     return recs, series

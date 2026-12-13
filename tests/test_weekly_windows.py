@@ -185,7 +185,7 @@ class WeeklyWindowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             result = self.report(Path(temp), balances=True)
             page = render.render(result)
-            self.assertIn('class="panel" id="weekly-windows" hidden', page)
+            self.assertIn('id="weekly-windows" hidden', page)
             # Execute the generated page's definitions with a minimal DOM; no browser or provider network.
             javascript = page.split('<script>')[1].split('</script>')[0]
             definitions = javascript.split('  let embedded;')[0]
@@ -235,22 +235,24 @@ global.matchMedia = () => ({addEventListener() {}});
                                     env={**os.environ, 'TZ': 'UTC'})
             self.assertEqual(output.returncode, 0, output.stderr)
             table, invalid, missing, empty, legacy = [json.loads(line) for line in output.stdout.splitlines()]
-            self.assertEqual(table['heading'], 'Weekly windows (last 2)')
+            self.assertEqual(table['heading'], '每週額度窗口 · 最近 2 個')
             self.assertFalse(table['hidden'])
-            for header in ('Account', 'Plan', 'Reset (local)', 'Used % (start→peak)',
-                           'Quota-funded input tokens', 'Quota-funded USD', 'USD per 1 %',
+            # Headers are zh-TW labels with the English technical key underneath.
+            for header in ('帳號', '額度加權', 'Account', 'Plan', 'Reset (local)', 'Used % (start→peak)',
+                           'Quota-funded input tokens', 'Quota-funded USD', 'Quota-weighted USD', 'USD per 1 %',
                            'Ratio to baseline (per 1 %)', 'Over-limit input tokens',
                            'Over-limit USD', 'Purchased credits used', 'Partial'):
                 self.assertIn(header, table['values'])
-            for value in ('a', 'pro', '21 Jul 2026, 00:00', '0% → 100%', '4 M', '$32.12', '$0.32', '1', '2 M', '$16.06', '20'):
+            for value in ('a', 'pro', '2026-07-21 00:00', '0% → 100%', '4M', '$32.12', '$0.32', '1', '2M', '$16.06', '20'):
                 self.assertIn(value, table['values'])
-            self.assertEqual(table['rows'][0], ['a', 'pro', '21 Jul 2026, 00:00', '0% → 100%',
-                                                '4 M', '$32.12', '$0.32', '1', '2 M', '$16.06', '20', ''])
+            # gpt-5.6-sol is a 1x model, so the quota-weighted column equals the raw quota-funded USD.
+            self.assertEqual(table['rows'][0], ['a', 'pro', '2026-07-21 00:00', '0% → 100%',
+                                                '4M', '$32.12', '$32.12', '$0.32', '1', '2M', '$16.06', '20', ''])
             self.assertEqual([row[0] for row in table['rows']], ['a', 'a', 'b', 'b'])
-            self.assertEqual(table['rows'][1][2], '14 Jul 2026, 00:00')
+            self.assertEqual(table['rows'][1][2], '2026-07-14 00:00')
             self.assertIn('fewer than two over-limit balance observations', missing['titles'])
-            self.assertIn('No weekly windows to display.', empty['values'])
-            self.assertEqual(table['note'], 'Baseline account: a. Per-1 % values use quota-funded usage only.')
+            self.assertIn('沒有可顯示的每週窗口。', empty['values'])
+            self.assertEqual(table['note'], '基準帳號：a。每 1% 數值只計入額度內（quota-funded）用量；加權欄 = 原始 ÷ 額度倍率。')
             self.assertEqual(invalid, {'refused': True})
             self.assertEqual(legacy, {'hidden': True})
 

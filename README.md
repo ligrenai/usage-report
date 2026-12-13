@@ -2,7 +2,7 @@
 
 Local Codex CLI usage, shown in OpenAI API value and ChatGPT/Codex subscription credits.
 
-Version 2.0.0 (2026-11-07); see [CHANGELOG.md](CHANGELOG.md).
+Version 2.2.0 (2026-12-14); see [CHANGELOG.md](CHANGELOG.md).
 
 Price usage from local rollout files, rebuild weekly quota cycles per account,
 render a self-contained HTML report, and write a data brief for a social-post chart.
@@ -30,14 +30,27 @@ in a browser with JavaScript enabled; no web server is needed. For a preview,
 open the included [example report](examples/report.html), which uses synthetic data.
 Regenerate its [sample data](examples/usage.sample.json) with `python3 examples/make_sample.py`.
 
-The report opens with the collection period and freshness, four summary figures,
-and the latest locally observed weekly quota state for each account. Daily usage
-has account tabs; model mix ranks API-equivalent USD and expands keys below 1%.
-Compact weekly cycle rows, last-N weekly comparisons and plan capacity follow. Daily and cycle tables,
-full-window model estimates, billing breakdown, pricing, and caveats are under
-collapsed Details sections. All displayed times use the viewer's browser zone.
+The report (Traditional Chinese UI with English technical keys) has a sticky
+header with section tabs — 總覽 Overview, 月度總覽 Monthly, 每日/每週趨勢 Trends,
+模型與 3× 加權 Models, 帳號 Accounts, 工作階段 Sessions, 明細 Details — plus a
+7 / 14 / 30 天 / 全部 date range, account filter pills and an **額度加權 3× ↔
+原始 API 價值** toggle (defaulting to quota-weighted draw with an always-visible
+mode banner and a 3-pillar hero comparison card: 實際扣抵額度, 原始 API 價值, and
+3× 額度優惠省下). KPI cards show tokens split into uncached / cached / output with
+a cache-hit badge, and active accounts with their latest weekly quota utilization.
+Charts are SVG with hover/keyboard tooltips and click-to-toggle legends: monthly
+raw-vs-weighted grouped bars; daily stacked bars by model (or by token type) with
+the weekly quota % line and, in weighted mode, a dashed raw-value outline; weekly
+raw-vs-weighted bars; a model-mix donut; and raw-vs-weighted bars per model. Tables
+(monthly totals, models, weekly windows, cycles, plan capacity, top sessions, top
+days, daily details, pricing) are sortable and searchable, with secondary ones in
+collapsible sections. Dark/light theme follows the system preference and is
+remembered in `localStorage`. The page has no external dependencies (no CDN, web
+fonts or images) and opens offline. All displayed times use the viewer's browser
+zone.
 
-By default, daily data starts 14 days before today, with today included. Cycle
+By default, daily data starts 14 days before today, with today included; collect
+with `--since` for a longer history so the report's 30 天 / 全部 ranges have data. Cycle
 statistics and plan capacity cover all collected data. Weekly comparisons show
 the latest five resets per account independently of those date ranges.
 
@@ -72,6 +85,44 @@ python3 scripts/render.py --theme dark
 
 This redacts `meta.homes`. Account labels and usage remain; `meta.prices_overrides`
 can still contain a local path. Review the JSON and embedded report data before sharing.
+
+### Quota weighting (gpt-6.3-astra 3×)
+
+[prices.quota.json](prices.quota.json) maps models to their Codex subscription
+quota multiplier. A model with multiplier *N* gives *N*× the weekly quota of a
+standard 1× model for the same API-equivalent value, so its **quota-weighted
+draw** is `usd / N` (quota weight `1/N` per raw API dollar). `gpt-6.3-astra` is
+3×; every other model defaults to 1×. The raw API value (`usd`) is never changed:
+model buckets, cycles, weekly windows and sessions carry `usd_quota_weighted`
+(and `credits_quota_weighted`, `quota_boosted_requests`) next to it, and
+`meta.quota_weights` records the table that was applied.
+
+```json
+{"default_multiplier": 1,
+ "models": {"gpt-6.3-astra": {"quota_multiplier": 3, "label": "6.3 astra 3x"}},
+ "prefix_rules": []}
+```
+
+An entry may carry `effective_from` / `effective_until` (UTC ISO date or time) to
+limit a promotion to a period; `prefix_rules` (`{"prefix": "gpt-7", "quota_multiplier": 2}`)
+cover model families, the longest prefix winning and an exact model entry beating
+any prefix. Use `--quota-weights FILE` to apply another table.
+
+### Archives
+
+`--auto-archive` adds every detected archive root as `*=DIR`: the
+`$USAGE_REPORT_ARCHIVE_ROOT` list (`:`-separated) or `~/.codex-archive`. It can be
+combined with `--extra-sessions`; a directory named twice is scanned once, a
+rollout found both live and archived (plain or `.zst`) is read once with the live
+copy winning, and reliable usage records are de-duplicated by `response_id`.
+
+```bash
+python3 scripts/collect.py --accounts-root ~/.codex-accounts --extra-sessions '*=~/.codex-archive' --since 2026-01-01 --tz 8
+```
+
+Large scans parse rollout files in parallel worker processes (up to 12; set
+`USAGE_REPORT_WORKERS=1` for a sequential scan). Results are replayed in file order,
+so parallel and sequential scans give identical output.
 
 ### Runs and capacity
 
@@ -129,10 +180,13 @@ members still renders, with a short unavailable note in each section.
 | `collect.py` | `--tz` | Set the daily bucket UTC offset; default: 0. |
 | `collect.py` | `--prices`, `--out`, `--redact-homes` | Select price JSON, output directory, and home-path redaction. |
 | `collect.py` | `--extra-sessions` | Extra session roots per account, `LABEL=DIR` (repeatable) or `*=DIR` with one child per account label; also `$USAGE_REPORT_EXTRA_SESSIONS` (entries separated by `:`). Each root uses the `YYYY/MM/DD/rollout-*.jsonl` layout and may hold zstd-compressed `rollout-*.jsonl.zst` (needs the `zstd` binary). Example: an archive of older rollouts at `~/.codex-archive/<label>/sessions`. A rollout found live and archived is read once (live copy wins). |
+| `collect.py` | `--auto-archive` | Also scan `$USAGE_REPORT_ARCHIVE_ROOT` or `~/.codex-archive` as `*=DIR`; never double counts. |
+| `collect.py` | `--quota-weights` | Quota multiplier table; defaults to `prices.quota.json` next to `--prices`. |
+| `collect.py` | `--top-sessions` | Number of top sessions (rollouts) by API value kept in `sessions` (default 200). |
 | `collect.py` | `--subscription-prices` | Select the ChatGPT/Codex credit and Fast multiplier snapshot; defaults to `prices.subscription.json`. |
 | `collect.py` | `--complete-pct`, `--min-samples`, `--min-tokens` | Cycle thresholds; defaults: 95%, 20 samples, 20 million input tokens. |
 | `fetch_prices.py` | `--from-file`, `--out` | Parse a saved pricing page or choose the price JSON output. |
-| `render.py` | `--in`, `--out`, `--title`, `--theme`, `--data-url` | Select JSON, HTML output, title, light/dark theme, or live JSON URL. |
+| `render.py` | `--in`, `--out`, `--title`, `--theme`, `--data-url`, `--quota-weights` | Select JSON, HTML output, title, default theme (`auto`/`light`/`dark`), live JSON URL, or the fallback quota table for older JSON. |
 | `brief.py` | `--by`, `--days`, `--accounts`, `--day-accounts`, `--phase`, `--split` | Choose chart variant, data filters, phase labels, and a model-switch marker. |
 
 ## How it works
@@ -210,6 +264,11 @@ Standard and remain visible in the `unknown` breakdown.
   tokens). An explicit long column on the page or in `models` wins over the rule;
   rule entries appear as `<model>/long (rule)` in `meta.prices_overrides_used`.
   Other missing long-context rates fall back to short-context rates.
+- `aliases` in the overrides file price a model id the page does not publish at
+  another model's rates (for example the bare Codex shorthands `sol`, `terra`,
+  `astra`, and `gpt-6-terra` / `gpt-6.1-astra`); applied aliases appear as
+  `<model> = <target> (alias)` in `meta.prices_overrides_used`. The overrides also
+  price `claude-opus-5-5` from Anthropic's published rates.
 - Models absent from the price table are priced at the price file's
   `fallback_model` and listed in `meta.unpriced_models` (requests, input, output,
   `priced_as`); `collect.py` also prints a warning. Refresh the table with
@@ -243,9 +302,12 @@ tables.
   UTC cycle timestamps must be recollected.
 - Token labels use **K/M/B** units, with exact counts available on hover.
   Each model key, including `[1m]`, has separate columns; empty model groups hide.
-- Multiple accounts have an account selector. Single-account mode hides it and
-  identifies the account in headings. Light is the default; a theme toggle and
-  `--theme dark` are available.
+- Multiple accounts have filter pills (several can be selected). Single-account
+  mode hides them. The theme follows the system unless the viewer picks one with
+  the header toggle (自動 / 淺色 / 深色, stored in `localStorage`); `--theme`
+  sets the default.
+- The embedded JSON is a slimmed copy (per-tier breakdowns dropped, floats
+  rounded); `usage.json` stays complete.
 - Weekly medians use raw complete-cycle USD, including mixed-model usage.
   The optional `summary.per_model_full_window` section scales qualifying cycles
   to 100% before averaging: at least 50 consumed quota points and one base model
@@ -276,12 +338,14 @@ fetching. Without `--data-url`, the report makes no network requests.
 | `current` | account → `weekly_used_percent`, `weekly_resets_at_utc`, `last_record_utc`, `latest_quota_sample_utc`, `cycles_in_period` |
 | `weekly_windows` | Last N reset windows per account, with quota-funded and over-limit metrics, partial reasons and payload credit evidence. |
 | `account_comparison` | Per-1% metrics and baseline ratios matched by recency rank. |
+| `sessions` | Top rollouts by raw API value inside the daily range: `account`, `session_id`, `rollout`, `archived`, `forked`, `start_utc`, `end_utc`, `hours`, tokens, `requests`, `usd`, `usd_quota_weighted`, `credits`, `models`. `meta.sessions_total` counts all sessions in range. |
 | `capacity` | account → observed five-hour/weekly windows with `kind`, `first_sample_time`, `last_sample_time`, `partial`, `consumed_percent`, `by_model_effort` and per-1% tokens. Windows starting before that account's `meta.account_from` date in the collector's `tz_offset_hours` zone are excluded. |
 
 Model buckets in `daily`, `hourly`, and `cycles[].by_model` share:
 `model`, `context`, `input`, `cached`, `output`, `requests`, `usd`, `usd_standard`,
 `billable_uncached`, `billable_cached`, `billable_output`, `credits_standard`,
-`credits`, `credits_fast`, `api_usd_from_credits`, `fast_requests`,
+`credits`, `credits_fast`, `api_usd_from_credits`, `usd_quota_weighted`,
+`credits_quota_weighted`, `quota_boosted_requests`, `fast_requests`,
 `standard_requests`, and `unknown_requests`. Account/day buckets and cycle
 `by_model` maps also carry `_service_tiers` with the same aggregate fields.
 
